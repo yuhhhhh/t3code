@@ -189,7 +189,11 @@ function QuestionCard(props: {
   );
 }
 
-function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: WorkflowRunNode }) {
+function RunBody(props: {
+  readonly environmentId: EnvironmentId;
+  readonly node: WorkflowRunNode;
+  readonly questionName: string | undefined;
+}) {
   const { environmentId, node } = props;
   const { run } = node;
   const theme = useTheme();
@@ -257,11 +261,14 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
   const beats = (feed ?? []).flatMap((row) =>
     row.kind === "quick" ? [] : row.kind === "together" ? row.beats : [row],
   );
+  // A decision opened from the workspace stays above the timeline while steps load.
+  const pinned = node.questions.find((asked) => asked.name === props.questionName);
+  const remaining = pinned ? node.questions.filter((asked) => asked !== pinned) : node.questions;
   const questionOf = (beat: WorkflowBeat) =>
     beat.kind === "ask" && beat.status === "running"
-      ? (node.questions.find((question) => question.name === beat.name) ?? null)
+      ? (remaining.find((question) => question.name === beat.name) ?? null)
       : null;
-  const loose = node.questions.filter(
+  const loose = remaining.filter(
     (question) => !beats.some((beat) => questionOf(beat) === question),
   );
   const question = (asked: WorkflowQuestion, inline = false) => {
@@ -356,6 +363,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
           </Pressable>
         )}
       </View>
+      {pinned ? question(pinned) : null}
       {feed === null ? (
         <>
           <Text key="loading" fontSize={14} color={theme.muted} layout={{ paddingLeft: 4 }}>
@@ -363,7 +371,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
           </Text>
           {/* What waits on a person comes with the run, not its steps, so it stays answerable. */}
           {run.status === "paused" ? pause : null}
-          {node.questions.map((asked) => question(asked))}
+          {remaining.map((asked) => question(asked))}
         </>
       ) : feed.length === 0 && run.status === "paused" && loose.length === 0 ? (
         // Paused before any step: the pause is all there is to say.
@@ -487,7 +495,12 @@ export function WorkflowRunScreen() {
           detail={unlistedError ?? m(msg("It may be older than the runs this server still lists."))}
         />
       ) : (
-        <RunBody key={node.run.runId} environmentId={environmentId} node={node} />
+        <RunBody
+          key={node.run.runId}
+          environmentId={environmentId}
+          node={node}
+          questionName={params.questionName}
+        />
       )}
     </View>
   );

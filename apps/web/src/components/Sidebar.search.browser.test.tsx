@@ -31,7 +31,7 @@ const first = threadWithHistory("search-first", 1);
 const second = threadWithHistory("search-second", 1);
 const storageKey = "t3code:thread-search-history:v1";
 
-// Mounts the whole app on the second thread with `history` as the saved recent searches.
+// Opens the full history page with `history` as the saved recent searches.
 // Each test mounts its own app: one long flow overran the per-test timeout on slow CI runners.
 async function openSearchApp(
   history: ReadonlyArray<string> = [],
@@ -48,10 +48,7 @@ async function openSearchApp(
       .mockResolvedValue({ status: "authenticated" }),
   );
   await page.viewport(1400, 900);
-  const screen = stack.use(await openApp(`/${ENVIRONMENT_ID}/${second.id}`));
-  await vi.waitFor(() => {
-    expect(screen.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
-  });
+  const screen = stack.use(await openApp("/?section=history"));
   return {
     app: stack.move(),
     router: screen.router,
@@ -73,10 +70,11 @@ it("keeps the search query and results after opening a result", async () => {
   await vi.waitFor(() => {
     expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${first.id}`);
   });
+  router.history.back();
   await expect.element(search).toHaveValue("search-");
   await expect.element(results.getByRole("option")).toHaveLength(2);
 
-  // The mounted second row moves up, and a click on it must use its new place and query.
+  // The second row moves up, and a click on it must use its new place and query.
   await userEvent.fill(search, "search-second");
   await expect.element(results.getByRole("option")).toHaveLength(1);
   await results.getByRole("option", { name: new RegExp(second.title) }).click();
@@ -167,6 +165,8 @@ it("shares recent searches across tabs and keeps them for the session when stora
   await vi.waitFor(() => {
     expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${first.id}`);
   });
+  router.history.back();
+  await expect.element(search).toHaveValue("search-");
   await userEvent.fill(search, "session only");
   await userEvent.keyboard("{Escape}");
   await expect.element(search).toHaveValue("");

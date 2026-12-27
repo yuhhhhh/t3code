@@ -81,6 +81,8 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts/keybindings";
 import { foldSearchQuery, rankMessageMatches } from "@t3tools/shared/paletteSearch";
+import { AgentWorkspace } from "./AgentWorkspace.tsx";
+import { Button } from "../../ui/Button.tsx";
 import { msg } from "gt-i18n";
 import {
   useCallback,
@@ -218,6 +220,7 @@ const NO_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [];
 // Card and slim rows are different view trees; separate cell types let UIKit reuse a cell that
 // already holds the right one, so React updates it instead of rebuilding it mid-scroll.
 type Rows = {
+  agents: { readonly open: () => void; readonly label: string };
   shelfGap: null;
   chips: { readonly groups: ReadonlyArray<FilterGroup | ChipButton> };
   group: Parameters<typeof ThreadGroupHeader>[0] & { readonly sidebarPane: boolean };
@@ -274,6 +277,11 @@ const SHELF_PREFERENCE = {
 
 const chatRenderers: ListRenderers<Rows> = {
   shelfGap: ({ item }) => <View layout={{ height: item.height }} />,
+  agents: ({ item }) => (
+    <View layout={{ paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: 8 }}>
+      <Button fullWidth label={item.data.label} onPress={item.data.open} />
+    </View>
+  ),
   chips: ({ item }) => <MenuChips groups={item.data.groups} inset={20} />,
   group: ({ item }) => <ThreadGroupHeader {...item.data} />,
   thread: ({ item }) => <ThreadListRow {...item.data} />,
@@ -364,6 +372,7 @@ function measureChatRows(
   }
   const renderers: ListRenderers<Rows> = {
     ...chatRenderers,
+    agents: measured("agents"),
     chips: measured("chips"),
     group: measured("group"),
     thread: measured("thread"),
@@ -399,6 +408,8 @@ function threadRowCellType(
 
 const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]> = {
   shelfGap: () => true,
+  agents: (left, right) =>
+    left.data.label === right.data.label && left.data.open === right.data.open,
   chips: (left, right) => left.key === right.key,
   group: (left, right) =>
     threadGroupHeadingsEqual(left.data.heading, right.data.heading) &&
@@ -660,6 +671,9 @@ function ChatsContent() {
       ? `${selectedSplitDetail.params.environmentId}:${selectedSplitDetail.params.threadId}`
       : null;
   const selectedThreadKey = useSidebarRowThreadKey(openSplitThreadKey);
+  const [agentsOpen, setAgentsOpen] = useState(true);
+  const openAgents = useCallback(() => setAgentsOpen(true), []);
+  const agentsLabel = m(msg("Global agent"));
   const [query, setQuery] = useState("");
   const searchQuery = query.trim();
   const searching = searchQuery !== "";
@@ -1502,6 +1516,11 @@ function ChatsContent() {
   const { title: emptyTitle, detail: emptyDetail } = listEmpty;
   const hiddenSettledCount = layout.hiddenSettledCount;
 
+  const showAgentEntry =
+    !searching &&
+    !searchOpen &&
+    !selectionMode &&
+    projects.some((project) => !project.isScratch && !project.archivedAt);
   // Chats stays mounted under a thread. Submit rows only when Chats is visible. A layout effect
   // hands rows known at mount to the list in the commit that mounts it; the list applies them in
   // a microtask, so they draw in the same frame instead of a scheduler turn later.
@@ -1649,6 +1668,12 @@ function ChatsContent() {
       });
     }
     const next: ListItem<Rows>[] = [...chips, ...listRows];
+    if (showAgentEntry)
+      next.unshift({
+        type: "agents",
+        key: "global-agent",
+        data: { open: openAgents, label: agentsLabel },
+      });
     if (gap > 0) {
       const firstShelf = next.findIndex((row) => row.type === "shelf");
       if (firstShelf >= 0) {
@@ -1680,6 +1705,9 @@ function ChatsContent() {
   }, [
     focused,
     hasAnyThreads,
+    showAgentEntry,
+    openAgents,
+    agentsLabel,
     environmentCount,
     rowChipsKey,
     rowChips,
@@ -1901,18 +1929,36 @@ function ChatsContent() {
           : {})}
         railCompose
       />
-      {hasAnyThreads ? (
+      {agentsOpen && showAgentEntry ? (
+        <AgentWorkspace
+          onClose={() => setAgentsOpen(false)}
+          onOpen={(thread) =>
+            openAppLink({
+              kind: "thread",
+              environmentId: thread.environmentId,
+              threadId: thread.id,
+            })
+          }
+        />
+      ) : hasAnyThreads ? (
         chatsList
       ) : (
-        <HomeEmptyState
-          title={emptyState.title}
-          detail={emptyState.detail}
-          loading={emptyState.loading}
-          sidebarPane={inSidebar}
-          {...(emptyState.showsAddEnvironment
-            ? { action: { label: m(msg("Add environment")), onPress: openAddEnvironment } }
-            : {})}
-        />
+        <>
+          <HomeEmptyState
+            title={emptyState.title}
+            detail={emptyState.detail}
+            loading={emptyState.loading}
+            sidebarPane={inSidebar}
+            {...(emptyState.showsAddEnvironment
+              ? { action: { label: m(msg("Add environment")), onPress: openAddEnvironment } }
+              : {})}
+          />
+          {showAgentEntry ? (
+            <View layout={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 96 }}>
+              <Button fullWidth label={agentsLabel} onPress={openAgents} />
+            </View>
+          ) : null}
+        </>
       )}
       {showSearchRecents ? (
         <View

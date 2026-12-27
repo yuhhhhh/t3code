@@ -43,7 +43,7 @@ import {
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
-import ThreadSidebar from "./Sidebar";
+import { AgentSidebar } from "./sidebar/AgentSidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
@@ -326,8 +326,6 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   const gt = useGT();
   const router = useRouter();
   const usagePageOpen = useLocation({ select: (location) => location.pathname === "/usage" });
-  // Wrapped fills the window under the dialogs, where this control would sit on top of it.
-  const wrappedOpen = useLocation({ select: (location) => location.pathname === "/wrapped" });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const { toggleSidebar } = useSidebar();
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
@@ -398,7 +396,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
       ref={appShellCommandsRef}
       className={cn(
         "pointer-events-none fixed left-[var(--workspace-controls-left)] top-[var(--workspace-controls-top)] z-50 flex h-[var(--workspace-topbar-height)] items-center",
-        (mobileSidebarSheetMounted || wrappedOpen) && "hidden",
+        mobileSidebarSheetMounted && "hidden",
       )}
       data-sidebar-control=""
     >
@@ -478,9 +476,9 @@ export function AppSidebarLayout({
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
     ...windowControlsInsetStyle,
   } as CSSProperties;
-  const threadsLabel = gt`Threads`;
+  const threadsLabel = gt`Agent workspace`;
   const sidebarArea = workspaceAreaProps("sidebar", 0, threadsLabel);
-  const threadSidebar = <ThreadSidebar routeReveal={sidebarRouteReveal} />;
+  const threadSidebar = <AgentSidebar routeReveal={sidebarRouteReveal} />;
 
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>

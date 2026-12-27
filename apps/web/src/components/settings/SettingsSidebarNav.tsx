@@ -159,7 +159,15 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const [scrollActiveResult, setScrollActiveResult] = useState(true);
   const mcpIssues = useAtomValue(mcpFailuresByEnvironmentAtom);
   const searchableItems = useAvailableSettingsSearchItems();
+  const [advancedOverride, setAdvancedOpen] = useState<boolean>();
   const navGroups = settingsNavGroups(useHasSecretProvidersEnvironment());
+  const advancedOpen =
+    advancedOverride ??
+    navGroups.some(
+      (group) =>
+        group.advanced &&
+        group.paths.some((path) => activePath === path || activePath.startsWith(`${path}/`)),
+    );
   const results = searchSettings(query, searchableItems, m);
   const isSearching = query.trim().length > 0;
   const hasResults = results.length > 0;
@@ -511,17 +519,34 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                       key={group.heading}
                       className="flex flex-col gap-1 max-md:border-t max-md:border-sidebar-border max-md:pt-4 max-md:first:border-t-0 max-md:first:pt-0"
                     >
+                      {group.advanced ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-expanded={advancedOpen}
+                          onClick={() => setAdvancedOpen(!advancedOpen)}
+                        >
+                          <WrenchIcon />
+                          {m(group.heading)}
+                        </Button>
+                      ) : null}
                       <h3
                         id={`settings-nav-group-${index}`}
                         className={cn(
                           "px-2 text-xs font-medium text-sidebar-muted-foreground/80",
-                          group.headingHidden ? "sr-only" : !compactSearchOpen && "max-md:sr-only",
+                          group.headingHidden || group.advanced
+                            ? "sr-only"
+                            : !compactSearchOpen && "max-md:sr-only",
                         )}
                       >
                         {m(group.heading)}
                       </h3>
                       {/* The heading stays outside the group it names so NVDA does not read the name twice. */}
-                      <div role="group" aria-labelledby={`settings-nav-group-${index}`}>
+                      <div
+                        hidden={group.advanced && !advancedOpen}
+                        role="group"
+                        aria-labelledby={`settings-nav-group-${index}`}
+                      >
                         <SidebarMenu>
                           {group.paths.map((to) => {
                             const Icon = SETTINGS_SECTION_ICONS[to];

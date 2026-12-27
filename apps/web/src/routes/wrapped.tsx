@@ -1,9 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
-
-import { WrappedPage } from "../components/wrapped/WrappedPage";
-import { markWrappedOpened } from "../state/wrappedNotice";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/wrapped")({
-  onEnter: markWrappedOpened,
-  component: WrappedPage,
+  beforeLoad: () => {
+    throw redirect({ to: "/", search: { section: "monitor" }, replace: true });
+  },
 });

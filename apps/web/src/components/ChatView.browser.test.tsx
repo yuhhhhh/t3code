@@ -1,3 +1,4 @@
+import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 import { recordServerClock } from "@t3tools/client-runtime/clock";
 import {
   scopeProjectRef,
@@ -50,6 +51,7 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
+import appCss from "../index.css?inline";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
@@ -643,6 +645,273 @@ it("a stashed prompt ending in a file chip restores with the chip", async () => 
   await vi.waitFor(() => expect(editor.element().textContent).toContain("Check"));
   expect(editor.element().textContent).not.toContain("[package.json](package.json)");
   await expect.element(chip).toBeVisible();
+});
+
+it("the workspace opens the exact workflow decision, including two questions on the same run", async () => {
+  const { innerWidth, innerHeight } = window;
+  await using _viewport = { [Symbol.asyncDispose]: () => page.viewport(innerWidth, innerHeight) };
+  await page.viewport(1360, 880);
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  using _environment = installFakeEnvironment([], { settings: { workflowsEnabled: true } });
+  const startedAt = "2026-05-01T10:00:00.000Z";
+  const run = {
+    runId: "run-a",
+    workflow: "checkout",
+    version: 1,
+    title: "Payment checks",
+    status: "waiting",
+    startedAt,
+    updatedAt: startedAt,
+    endedAt: null,
+    parentRunId: null,
+    parentStep: null,
+    detail: null,
+    result: null,
+    pauses: 0,
+    retired: false,
+    resumesAt: null,
+  };
+  const questions = ["Verify the fix", "Release the fix"].map((title, i) => ({
+    runId: run.runId,
+    name: `ask-${i}`,
+    request: { title, choices: ["Yes", "No"] },
+    askedAt: startedAt,
+    thread: null,
+  }));
+  const workflows = vi.fn(() =>
+    Stream.concat(
+      Stream.make({
+        workflows: [],
+        runs: [run, { ...run, runId: "run-b", title: "Build docs", status: "paused" }],
+        questions,
+      }),
+      Stream.never,
+    ),
+  );
+  const schedules = vi.fn(() =>
+    Stream.concat(
+      Stream.make({
+        tasks: [
+          {
+            id: "schedule-a",
+            title: "Smoke tests",
+            schedule: { type: "interval", everyMs: 3600000 },
+            enabled: true,
+            nextRunAt: null,
+            lastRunStatus: "never",
+          },
+        ],
+      }),
+      Stream.never,
+    ),
+  );
+  using _counts = answerRpc(WS_METHODS.workflowsCounts, () =>
+    Stream.concat(Stream.make({ needsYou: 3, active: 2, total: 2 }), Stream.never),
+  );
+  using _workflows = answerRpc(WS_METHODS.workflowsSubscribe, workflows);
+  using _schedules = answerRpc(WS_METHODS.scheduledTasksSubscribe, schedules);
+  await using app = await openApp("/");
+  const sidebar = app.getByRole("navigation", { name: "Agent workspace" });
+  const inbox = sidebar.getByRole("button", { name: "Needs you 3" });
+  await expect.element(inbox).toBeVisible();
+  expect(workflows).not.toHaveBeenCalled();
+  await userEvent.click(inbox);
+  await expect.element(app.getByRole("link", { name: /Build docs/ })).toBeVisible();
+  await expect.element(app.getByRole("link", { name: /Verify the fix/ })).toBeVisible();
+  expect(schedules).not.toHaveBeenCalled();
+  await userEvent.click(app.getByRole("link", { name: /Release the fix/ }));
+  await vi.waitFor(() =>
+    expect(app.router.state.location.search).toMatchObject({
+      env: ENVIRONMENT_ID,
+      run: "run-a",
+      question: "ask-1",
+      view: "queue",
+    }),
+  );
+  await expect
+    .element(app.getByRole("heading", { name: "Release the fix", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(app.getByRole("option", { name: /Release the fix/ }))
+    .toHaveAttribute("aria-selected", "true");
+  // Changing only the question in an existing tab must follow the new target.
+  const goToQuestion = (question: string) =>
+    app.router.navigate({
+      to: "/workflows",
+      search: { env: ENVIRONMENT_ID, run: "run-a", view: "queue", question },
+    });
+  await goToQuestion("ask-0");
+  await expect
+    .element(app.getByRole("heading", { name: "Verify the fix", exact: true }))
+    .toBeVisible();
+  await goToQuestion("no-longer-open");
+  await expect
+    .element(app.getByRole("option", { name: /Verify the fix/ }))
+    .toHaveAttribute("aria-selected", "false");
+  await expect
+    .element(app.getByRole("option", { name: /Release the fix/ }))
+    .toHaveAttribute("aria-selected", "false");
+  await userEvent.click(sidebar.getByRole("button", { name: "Automation" }));
+  await expect.element(app.getByRole("link", { name: /Payment checks/ })).toBeVisible();
+  await expect
+    .element(app.getByRole("link", { name: /Smoke tests/ }))
+    .toHaveAttribute("href", expect.stringContaining("taskId=schedule-a"));
+});
+
+it("the global agent retries only failed projects and coordinates the selection in one supervised thread", async () => {
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  const { innerWidth, innerHeight } = window;
+  await using _viewport = { [Symbol.asyncDispose]: () => page.viewport(innerWidth, innerHeight) };
+  await page.viewport(1400, 900);
+  const batchPrefix = "batch-0123456789abcdef0123456789abcdef-";
+  const parent = {
+    ...threadWithHistory(batchPrefix + "build", 1),
+    title: "Rework the checkout flow",
+  };
+  const child = {
+    ...threadWithHistory("verify", 1),
+    title: "Review keyboard navigation",
+    providerSubagentOf: parent.id,
+  };
+  const api = ProjectId.make("server");
+  const scratch = ProjectId.make("scratch");
+  using _environment = installFakeEnvironment(
+    [
+      parent,
+      child,
+      {
+        ...threadWithHistory(batchPrefix + "performance", 1),
+        title: "Profile bundle size",
+        projectId: api,
+      },
+    ],
+    {
+      scratchWorkspaceRoot: "/workspace/scratch",
+      settings: { defaultThreadEnvMode: "worktree" },
+      extraProjects: [
+        { id: scratch, title: "scratch" },
+        { id: api, title: "api-server" },
+        { id: ProjectId.make("design"), title: "design-system" },
+      ],
+    },
+  );
+  using _scratch = answerRpc(WS_METHODS.projectsEnsureScratch, () =>
+    Effect.succeed({ projectId: scratch }),
+  );
+  let failServer = true;
+  const launches: OrchestrationV2ThreadLaunchInput[] = [];
+  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, (input) => {
+    const value = input as OrchestrationV2ThreadLaunchInput;
+    launches.push(value);
+    if (value.projectId === api && failServer) {
+      failServer = false;
+      return Effect.fail(
+        new EnvironmentRpcUnavailableError({
+          environmentId: ENVIRONMENT_ID,
+          message: "Receipt not received",
+          outcomeUnknown: true,
+        }),
+      );
+    }
+    return Effect.succeed({ threadId: value.threadId, sequence: 1 });
+  });
+  await using app = await openApp("/");
+  await expect.element(app.getByRole("heading", { name: "Global agent" })).toBeVisible();
+  await userEvent.click(page.getByRole("checkbox", { name: "Select render" }));
+  await userEvent.click(page.getByRole("checkbox", { name: "Select api-server" }));
+  await userEvent.fill(
+    page.getByRole("textbox", { name: "Task", exact: true }),
+    "Review how retries behave when a connection drops",
+  );
+  await expect
+    .element(app.getByText("Review keyboard navigation", { exact: true }).first())
+    .toBeVisible();
+  const sidebar = app.getByRole("navigation", { name: "Agent workspace" });
+  await userEvent.click(sidebar.getByRole("button", { name: "Search", exact: true }));
+  const search = sidebar.getByRole("textbox", { name: "Search" });
+  await expect.element(search).toHaveFocus();
+  await userEvent.fill(search, "keyboard");
+  await expect.element(sidebar.getByText("Rework the checkout flow")).toBeVisible();
+  await expect.element(sidebar.getByText("Profile bundle size")).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(sidebar.getByText("Profile bundle size")).toBeVisible();
+  await userEvent.click(sidebar.getByRole("button", { name: "Subagents", exact: true }));
+  await expect
+    .element(app.getByText("Review keyboard navigation", { exact: true }))
+    .not.toBeInTheDocument();
+  await userEvent.click(page.getByRole("button", { name: /Rework the checkout flow/ }).last());
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await userEvent.keyboard("{Control>}{Shift>}{BracketRight}{/Shift}{/Control}");
+  await vi.waitFor(() => expect(app.router.state.location.pathname).toMatch(/-performance$/));
+  await userEvent.click(page.getByRole("button", { name: "Global agent", exact: true }));
+  await expect
+    .element(page.getByRole("textbox", { name: "Task", exact: true }))
+    .toHaveValue("Review how retries behave when a connection drops");
+  await userEvent.click(page.getByRole("button", { name: "Run 2", exact: true }));
+  await expect.element(page.getByText(/render · Started/)).toBeVisible();
+  expect(new Set(launches.map((item) => item.projectId))).toEqual(new Set([PROJECT_ID, api]));
+  expect(new Set(launches.map((item) => item.threadId)).size).toBe(2);
+  expect(launches.every((item) => item.workspaceStrategy.type === "worktree")).toBe(true);
+  await expect.element(page.getByRole("checkbox", { name: "Select render" })).not.toBeChecked();
+  await expect.element(page.getByRole("checkbox", { name: "Select api-server" })).toBeChecked();
+  await userEvent.click(page.getByRole("button", { name: "Run 1", exact: true }));
+  await expect.element(page.getByText(/api-server · Started/)).toBeVisible();
+  expect(launches[2]?.projectId).toBe(api);
+  expect(launches[2]).toEqual(launches.slice(0, 2).find((request) => request.projectId === api));
+  expect(launches[0]?.threadId).toMatch(/^batch-[0-9a-f]{32}-/i);
+  expect(new Set(launches.map((request) => request.threadId?.split("-")[1])).size).toBe(1);
+  await expect
+    .element(page.getByRole("link", { name: /render · Started/ }))
+    .toHaveAttribute(
+      "href",
+      expect.stringContaining(
+        String(launches.find((request) => request.projectId === PROJECT_ID)?.threadId),
+      ),
+    );
+  await userEvent.click(page.getByRole("checkbox", { name: "Select render" }));
+  await userEvent.click(page.getByText("Coordinate", { exact: true }));
+  await userEvent.fill(
+    page.getByRole("textbox", { name: "Task", exact: true }),
+    "Plan the migration",
+  );
+  await userEvent.click(page.getByRole("button", { name: "Run 2", exact: true }));
+  await expect.element(page.getByText(/render, api-server · Started/)).toBeVisible();
+  expect(launches).toHaveLength(4);
+  expect(launches[3]).toMatchObject({ projectId: scratch, runtimeMode: "approval-required" });
+  const brief = launches[3]?.initialMessage?.text;
+  expect(brief).toContain("delegate_task");
+  expect(brief).toContain("api-server");
+  expect(brief).not.toContain("design-system");
+  for (const dest of ["Projects", "Needs you", "Automation", "Run monitor", "Global agent"]) {
+    await userEvent.click(sidebar.getByRole("button", { name: dest, exact: true }));
+    await expect.element(page.getByRole("heading", { name: dest, exact: true })).toBeVisible();
+    if (dest === "Run monitor") {
+      const monitor = app.getByRole("region", { name: dest });
+      await userEvent.click(monitor.getByText("render · api-server", { exact: true }));
+      await expect
+        .element(monitor.getByRole("link", { name: /render Rework the checkout flow/ }))
+        .toHaveAttribute("href", expect.stringContaining(parent.id));
+      await expect
+        .element(monitor.getByRole("link", { name: /api-server Profile bundle size/ }))
+        .toHaveAttribute("href", expect.stringContaining(batchPrefix + "performance"));
+    }
+  }
+  await userEvent.click(sidebar.getByRole("button", { name: "Projects", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: "History", exact: true }));
+  await expect.element(page.getByRole("heading", { name: "History", exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("Rework the checkout flow", { exact: true }).nth(1))
+    .toBeVisible();
+  await userEvent.click(sidebar.getByRole("button", { name: "Settings", exact: true }));
+  await vi.waitFor(() => expect(app.router.state.location.pathname).toMatch(/^\/settings/));
 });
 
 // regression: #52584 "Ask a question" left the caret before the pull request chip, so `/` opened no menu
@@ -1439,9 +1708,7 @@ it("clicking the open thread's sidebar row again keeps the composer ready to typ
   const betaKey = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, beta.id));
   const betaRow = page.elementLocator(
     await vi.waitFor(() => {
-      const row = document.querySelector<HTMLElement>(
-        `[role="button"][data-sidebar-row="${betaKey}"]`,
-      );
+      const row = document.querySelector<HTMLElement>(`button[data-agent-key="${betaKey}"]`);
       expect(row).not.toBeNull();
       return row!;
     }),
@@ -1466,9 +1733,7 @@ it("F2 right after clicking the open thread's sidebar row still starts its renam
   const betaKey = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, beta.id));
   const betaRow = page.elementLocator(
     await vi.waitFor(() => {
-      const row = document.querySelector<HTMLElement>(
-        `[role="button"][data-sidebar-row="${betaKey}"]`,
-      );
+      const row = document.querySelector<HTMLElement>(`button[data-agent-key="${betaKey}"]`);
       expect(row).not.toBeNull();
       return row!;
     }),
@@ -1502,9 +1767,7 @@ it("a confirmed sidebar rename shows the new title while the server is saving it
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   const threadKey = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, thread.id));
   const row = await vi.waitFor(() => {
-    const element = document.querySelector<HTMLElement>(
-      `[role="button"][data-sidebar-row="${threadKey}"]`,
-    );
+    const element = document.querySelector<HTMLElement>(`button[data-agent-key="${threadKey}"]`);
     expect(element).not.toBeNull();
     return element!;
   });
@@ -1853,10 +2116,32 @@ it("the Cite shortcut quotes HTML preview text when the last input in the chat w
       if (data.params?.shortcuts?.some(({ key }) => key === "u")) parent.postMessage({ canCite: true }, "*");
     });
   </script></body></html>`);
+  // Serve the fixture over HTTP like an attachment. Chromium can block a data URL
+  // in the nested sandbox, and appending preview parameters invalidates a blob URL.
+  const session = cdp();
+  const serveChart = ({ requestId }: { requestId: string }) => {
+    void session.send("Fetch.fulfillRequest", {
+      requestId,
+      responseCode: 200,
+      responseHeaders: [{ name: "Content-Type", value: "text/html; charset=utf-8" }],
+      body: btoa(
+        Array.from(new TextEncoder().encode(html + HTML_RENDER_SELECTION_SCRIPT), (byte) =>
+          String.fromCharCode(byte),
+        ).join(""),
+      ),
+    });
+  };
+  session.on("Fetch.requestPaused", serveChart);
+  await using _chart = {
+    [Symbol.asyncDispose]: async () => {
+      session.off("Fetch.requestPaused", serveChart);
+      await session.send("Fetch.disable");
+    },
+  };
+  await session.send("Fetch.enable", { patterns: [{ urlPattern: "*/cite-preview.html*" }] });
   using _asset = answerRpc(WS_METHODS.assetsCreateUrl, () =>
     Effect.succeed({
-      // The open comment swallows the query the app adds to the URL.
-      relativeUrl: `data:text/html,${encodeURIComponent(`${html}${HTML_RENDER_SELECTION_SCRIPT}<!--`)}`,
+      relativeUrl: new URL("/cite-preview.html", window.location.origin).href,
       expiresAt: Number.MAX_SAFE_INTEGER,
     }),
   );

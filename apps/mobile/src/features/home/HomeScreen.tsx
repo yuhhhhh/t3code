@@ -12,6 +12,9 @@ import { useGT, useMessages } from "gt-react-native";
 
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
+import { AgentWorkspace } from "./AgentWorkspace";
+import { Button } from "../../components/ui/Button";
+import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { RecentSearchList } from "./RecentSearchList";
 import { useActiveNewTask } from "../../state/active-new-task";
@@ -267,6 +270,7 @@ function renderHomeScrollView(props: ScrollViewProps) {
 
 export function HomeScreen(props: HomeScreenProps) {
   const gt = useGT();
+  const [agentsOpen, setAgentsOpen] = useState(true);
   const rowLayout = useThreadRowLayout();
   const threadSwipes = useThreadSwipes();
   const m = useMessages();
@@ -996,6 +1000,39 @@ export function HomeScreen(props: HomeScreenProps) {
     />
   );
 
+  const showAgents = !selectionMode && !hasSearchQuery && !props.searchActive;
+  if (agentsOpen && showAgents && props.projects.some((p) => !p.isScratch && !p.archivedAt)) {
+    return (
+      <View className={containerClassName}>
+        <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
+          <ScreenScrollView
+            keyboardShouldPersistTaps="handled"
+            contentInsetAdjustmentBehavior="never"
+            contentContainerStyle={{
+              paddingTop: Platform.OS === "ios" ? contentTopInset : 0,
+              paddingBottom: listPaddingBottom,
+              paddingLeft: contentSideInsets?.left ?? 0,
+              paddingRight: contentSideInsets?.right ?? 0,
+            }}
+          >
+            {Platform.OS === "android" ? <HomeTopContentSpacer /> : null}
+            <AgentWorkspace
+              onOpenRef={props.onOpenThread}
+              onOpen={onSelectThread}
+              onClose={() => setAgentsOpen(false)}
+            />
+          </ScreenScrollView>
+        </ScreenContent>
+        {bottomNotice}
+      </View>
+    );
+  }
+  const agentEntry =
+    showAgents && props.projects.some((p) => !p.isScratch && !p.archivedAt) ? (
+      <View className="px-4 py-2">
+        <Button fullWidth label={gt`Global agent`} onPress={() => setAgentsOpen(true)} />
+      </View>
+    ) : null;
   if (!hasAnyThreads) {
     return (
       <View className={containerClassName}>
@@ -1033,6 +1070,7 @@ export function HomeScreen(props: HomeScreenProps) {
                   }
                   variant="plain"
                 />
+                {agentEntry}
                 {emptyState.loading ? (
                   <View className="mt-4 items-center">
                     <AppActivityIndicator colorClassName="accent-icon-muted" />
@@ -1053,6 +1091,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const listHeader = (
     <>
       {topSpacer}
+      {agentEntry}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
@@ -1132,6 +1171,7 @@ export function HomeScreen(props: HomeScreenProps) {
               style={{ paddingBottom: insets.bottom }}
             >
               {listEmpty}
+              {agentEntry}
             </View>
             {recentSearchesOverlay}
           </View>

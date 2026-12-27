@@ -208,6 +208,7 @@ export function WorkflowInbox({
   environmentId,
   scope,
   selectedRunId,
+  selectedQuestion = null,
   runOpen,
   onOpenRunDetail,
   onCloseRunDetail,
@@ -222,6 +223,7 @@ export function WorkflowInbox({
   readonly scope: WorkflowsScope;
   /** The run the address names: the list opens on it, and moves to it when it changes. */
   readonly selectedRunId: string | null;
+  readonly selectedQuestion?: string | null;
   /** The picked question's run shows in place of the question, with the decision below. */
   readonly runOpen: boolean;
   readonly onOpenRunDetail: (runId: string) => void;
@@ -301,8 +303,14 @@ export function WorkflowInbox({
   // a run another invoked, or one this scope does not list. Picking a row leaves it.
   const [named, setNamed] = useState(selectedRunId);
   const [seenRunId, setSeenRunId] = useState(selectedRunId);
-  if (selectedRunId !== seenRunId) {
+  const [seenQuestion, setSeenQuestion] = useState(selectedQuestion);
+  const targetChanged = selectedRunId !== seenRunId || selectedQuestion !== seenQuestion;
+  if (targetChanged) {
     setSeenRunId(selectedRunId);
+    setSeenQuestion(selectedQuestion);
+    // A new deep link may target another question on the same run. Removing the
+    // question from the address to inspect its run must preserve the pick and draft.
+    if (selectedQuestion !== null) setPicked(null);
     setNamed(selectedRunId);
     if (selectedRunId !== null) setReading(true);
   }
@@ -384,7 +392,15 @@ export function WorkflowInbox({
   const namedNode = named === null ? undefined : nodeById.get(named);
   // Only once the runs have loaded can a link be said to name none of them.
   const namedMissing = named !== null && snapshot !== undefined && namedNode === undefined;
-  const namedRow = namedNode === undefined ? null : (workflowInboxRunRows([namedNode])[0] ?? null);
+  // A link to an already answered question must not offer a different decision on the same run.
+  const namedRow =
+    namedNode === undefined
+      ? null
+      : selectedQuestion === null
+        ? (workflowInboxRunRows([namedNode])[0] ?? null)
+        : (open.find((row) => row.runId === named && row.ask?.question.name === selectedQuestion) ??
+          workflowInboxRunRows([{ run: namedNode.run, children: [], questions: [] }])[0] ??
+          null);
   /** The row of the list that stands for `row`: itself, its question, or its piece of work. */
   const listedRow = (row: WorkflowInboxRow) =>
     queueByKey.get(row.key) ??
@@ -419,7 +435,11 @@ export function WorkflowInbox({
   // What shows is kept as picked, so the list reordering under it, an answer closing its question
   // or a switch of scope never moves the detail to another run, including one a link opened.
   const shownRow = current ?? selected;
-  if (shownRow !== null && (picked === null || (named !== null && picked.key !== shownRow.key))) {
+  if (
+    !targetChanged &&
+    shownRow !== null &&
+    (picked === null || (named !== null && picked.key !== shownRow.key))
+  ) {
     setPicked(shownRow);
   }
   const ask = selected?.ask ?? null;
@@ -1516,7 +1536,10 @@ function InboxRowItem({
   readonly failed: boolean;
   readonly onPick: () => void;
 }) {
-  const title = row.run?.title ?? row.ask?.view.title ?? row.runId;
+  const title =
+    row.ask && row.key === row.ask.key && node && node.questions.length > 1
+      ? row.ask.view.title
+      : (row.run?.title ?? row.ask?.view.title ?? row.runId);
   return (
     <div
       id={rowId(row.key)}

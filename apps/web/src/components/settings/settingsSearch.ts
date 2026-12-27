@@ -142,6 +142,7 @@ export const SETTINGS_NAV_LABELS: Readonly<Record<SettingsPath, string | Msg>> =
 type SettingsNavGroup = {
   readonly heading: string;
   readonly headingHidden?: true;
+  readonly advanced?: true;
   readonly paths: ReadonlyArray<SettingsPath>;
 };
 
@@ -150,40 +151,33 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   {
     heading: msg("Preferences"),
     headingHidden: true,
-    paths: [
-      "/settings/general",
-      "/settings/appearance",
-      "/settings/chat",
-      "/settings/diffs",
-      "/settings/keybindings",
-      "/settings/voice",
-      "/settings/snap-shot",
-    ],
+    paths: ["/settings/general", "/settings/appearance", "/settings/chat"],
   },
+  { heading: msg("Models"), paths: ["/settings/providers", "/settings/secrets"] },
   {
-    heading: msg("Agents"),
-    paths: [
-      "/settings/providers",
-      "/settings/tools",
-      "/settings/threads",
-      "/settings/browser",
-      "/settings/devices",
-      "/settings/scheduled-tasks",
-    ],
+    heading: msg("Machines"),
+    paths: ["/settings/connections", "/settings/devices", "/settings/access"],
   },
   {
     heading: msg("Code"),
-    paths: ["/settings/projects", "/settings/source-control", "/settings/worktrees"],
+    paths: ["/settings/projects", "/settings/source-control", "/settings/diffs"],
   },
   {
-    heading: msg("Connections"),
-    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
+    heading: msg("Advanced"),
+    advanced: true,
+    paths: [
+      "/settings/threads",
+      "/settings/worktrees",
+      "/settings/tools",
+      "/settings/browser",
+      "/settings/keybindings",
+      "/settings/voice",
+      "/settings/snap-shot",
+      "/settings/maintenance",
+      "/settings/labs",
+    ],
   },
-  {
-    heading: msg("More"),
-    headingHidden: true,
-    paths: ["/settings/maintenance", "/settings/labs", "/settings/about", "/settings/archived"],
-  },
+  { heading: msg("More"), headingHidden: true, paths: ["/settings/about"] },
 ];
 
 /** Built once, so the sidebar gets a stable list. */
@@ -424,16 +418,6 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "sidebar-row-layout",
-    title: msg("Sidebar thread rows"),
-    to: "/settings/appearance",
-    searchTerms: [
-      msg(
-        "customize layout sidebar thread row card line branch worktree environment machine project pull request issues terminals agents hide move",
-      ),
-    ],
-  },
-  {
     id: "effort-display",
     title: msg("Effort display"),
     to: "/settings/appearance",
@@ -521,12 +505,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("combine matching repositories environments sidebar")],
   },
   {
-    id: "navigation-entries",
-    title: msg("Navigation entries"),
-    to: "/settings/general",
-    searchTerms: [msg("hide show sidebar tabs pull requests issues usage")],
-  },
-  {
     id: "project-order",
     title: msg("Project order"),
     to: "/settings/general",
@@ -553,18 +531,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("Usage limits"), msg("usage quota rate limit reset recover continue")],
   },
   {
-    id: "working-shelf",
-    title: msg("Working section"),
-    to: "/settings/general",
-    searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
-  },
-  {
-    id: "boring-sidebar",
-    title: msg("Boring sidebar (group by project)"),
-    to: "/settings/labs",
-    searchTerms: [msg("beta folders project tree classic sidebar")],
-  },
-  {
     id: "thread-groups",
     title: msg("Thread groups"),
     to: "/settings/labs",
@@ -580,14 +546,6 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Group color background"),
     to: "/settings/labs",
     searchTerms: [msg("beta thread group tint colour background highlight sidebar")],
-  },
-  {
-    id: "boring-sidebar-multiline",
-    title: msg("Two-line folder rows"),
-    to: "/settings/labs",
-    // Shown inside the boring sidebar row only while it is on, so search lands on the parent.
-    targetId: "boring-sidebar",
-    searchTerms: [msg("beta boring sidebar folder rows multiline branch pull request details")],
   },
   {
     id: "broadcast-mode",
