@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appBrand";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
@@ -1892,7 +1893,7 @@ function ChatsContent() {
       {focused ? null : <HiddenInboxObserver searching={searching} />}
       <NavigationBar
         title={{
-          text: "T3 Code",
+          text: APP_NAME,
           brand: true,
           ...(connectionStatus === null
             ? {}

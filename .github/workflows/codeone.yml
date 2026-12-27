@@ -1,0 +1,156 @@
+name: Build CodeOne
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Which installers to build
+        type: choice
+        default: all
+        options: [all, desktop, android]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeone-${{ github.ref }}-${{ inputs.platform || 'all' }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+jobs:
+  desktop:
+    if: inputs.platform != 'android'
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows-x64
+            runner: windows-2025
+            rust: x86_64-pc-windows-msvc
+            script: dist:desktop:win:x64
+            ext: exe
+            installer: CodeOne-Setup.exe
+          - label: macOS-Apple-Silicon
+            runner: macos-latest
+            rust: aarch64-apple-darwin
+            script: dist:desktop:dmg:arm64
+            ext: dmg
+            installer: CodeOne.dmg
+          - label: macOS-Intel
+            runner: macos-latest
+            rust: x86_64-apple-darwin
+            script: dist:desktop:dmg:x64
+            ext: dmg
+            installer: CodeOne.dmg
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      T3CODE_TELEMETRY_CHANNEL: dev
+      NODE_OPTIONS: --max-old-space-size=6144
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - name: Allow long checkout paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check the Apple Speech SDK
+        if: runner.os == 'macOS'
+        run: |
+          sdk=$(xcrun --sdk macosx --show-sdk-version)
+          if (( ${sdk%%.*} < 26 )); then
+            echo "::error::The Apple Speech helper requires Xcode 26 or newer"
+            exit 1
+          fi
+
+      - name: Install the Rust target
+        run: rustup target add ${{ matrix.rust }}
+
+      - name: Ensure the MSVC Spectre libraries are installed
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
+          $vs = & "$installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $tools = Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!(Test-Path "$($tools.FullName)\lib\spectre\x64")) {
+            $argsList = "modify --installPath `"$vs`" --add Microsoft.VisualStudio.Component.VC.Runtimes.x86.x64.Spectre --quiet --norestart"
+            $process = Start-Process "$installer\setup.exe" -ArgumentList $argsList -Wait -PassThru
+            if ($process.ExitCode -notin 0,3010) { throw "MSVC installer exited with $($process.ExitCode)" }
+          }
+
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --frozen-lockfile --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+
+      - name: Build installer
+        run: vp run ${{ matrix.script }} --verbose
+
+      - name: Collect installer
+        shell: bash
+        run: |
+          mkdir -p out
+          cp release/CodeOne-*.${{ matrix.ext }} "out/${{ matrix.installer }}"
+          test -s "out/${{ matrix.installer }}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CodeOne-${{ matrix.label }}
+          path: out/${{ matrix.installer }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  android:
+    if: inputs.platform != 'desktop'
+    name: Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      APP_VARIANT: production
+      T3CODE_MOBILE_UPDATES_ENABLED: "0"
+      EXPO_NO_GIT_STATUS: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --frozen-lockfile --filter=@t3tools/mobile...
+
+      - name: Generate the Android project
+        working-directory: apps/mobile
+        env:
+          NODE_ENV: production
+        run: vp exec expo prebuild --platform android --no-install
+
+      # Expo's generated release variant uses its test key for local builds.
+      - name: Assemble and verify the test APK
+        working-directory: apps/mobile/android
+        env:
+          NODE_ENV: production
+        run: |
+          ./gradlew :app:assembleRelease --no-daemon --max-workers=2 -PreactNativeArchitectures=arm64-v8a,x86_64
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/CodeOne.apk"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$apksigner" verify "$GITHUB_WORKSPACE/CodeOne.apk"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CodeOne-Android
+          path: CodeOne.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
