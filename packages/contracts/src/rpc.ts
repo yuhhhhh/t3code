@@ -542,7 +542,15 @@ import {
   SourceControlSignInResult,
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
-import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
+import {
+  MemoryChange,
+  MemoryResult,
+  MemoryScope,
+  MemorySnapshot,
+  Project,
+  ProjectMutation,
+  ProjectMutationError,
+} from "./project.ts";
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -552,6 +560,8 @@ export const WS_METHODS = {
   projectsSearchEntries: "projects.searchEntries",
   projectsWriteFile: "projects.writeFile",
   projectsMutate: "projects.mutate",
+  projectsMemory: "projects.memory",
+  projectsChangeMemory: "projects.changeMemory",
   projectsEnsureScratch: "projects.ensureScratch",
   projectsCreateNew: "projects.createNew",
   projectsCreateFromThread: "projects.createFromThread",
@@ -1884,6 +1894,18 @@ const WsProjectsMutateRpc = Rpc.make(WS_METHODS.projectsMutate, {
   error: Schema.Union([ProjectMutationError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectsMemoryRpc = Rpc.make(WS_METHODS.projectsMemory, {
+  payload: MemoryScope,
+  success: MemorySnapshot,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+const WsProjectsChangeMemoryRpc = Rpc.make(WS_METHODS.projectsChangeMemory, {
+  payload: MemoryChange,
+  success: MemoryResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsProjectsEnsureScratchRpc = Rpc.make(WS_METHODS.projectsEnsureScratch, {
   payload: Schema.Struct({}),
   success: ProjectEnsureScratchResult,
@@ -2987,6 +3009,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsReadFileRpc,
   WsProjectsSearchContentsRpc,
   WsProjectsSearchEntriesRpc,
+  WsProjectsMemoryRpc,
+  WsProjectsChangeMemoryRpc,
   WsProjectsEnsureScratchRpc,
   WsProjectsCreateNewRpc,
   WsProjectsCreateFromThreadRpc,

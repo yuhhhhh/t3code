@@ -1,3 +1,4 @@
+import { RememberMessage } from "../AgentMemory";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
@@ -391,6 +392,7 @@ function AssistantCopyButton({
   showCopyButton: boolean;
   streaming: boolean;
 }) {
+  const ctx = use(TimelineRowCtx);
   const assistantCopyState = resolveAssistantMessageCopyState({
     text: message.text ?? null,
     showCopyButton,
@@ -401,7 +403,18 @@ function AssistantCopyButton({
     return null;
   }
 
-  return <MessageCopyButton text={assistantCopyState.text ?? ""} variant="ghost" />;
+  return (
+    <>
+      {ctx.threadRef && assistantCopyState.text ? (
+        <RememberMessage
+          messageId={message.id}
+          threadRef={ctx.threadRef}
+          text={assistantCopyState.text}
+        />
+      ) : null}
+      <MessageCopyButton text={assistantCopyState.text ?? ""} variant="ghost" />
+    </>
+  );
 }
 
 export function ProposedPlanTimelineRow({

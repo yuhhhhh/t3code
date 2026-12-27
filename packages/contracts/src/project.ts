@@ -8,6 +8,7 @@ import {
   ForwardCompatibleUnion,
   isUnknownUnionMember,
   IsoDateTime,
+  MessageId,
   NonBlankString,
   NonNegativeInt,
   PositiveInt,
@@ -17,6 +18,92 @@ import {
   TrimmedString,
   type UnknownUnionMember,
 } from "./baseSchemas.ts";
+
+const MemoryId = TrimmedNonEmptyString.check(Schema.isMaxLength(160));
+export const MemoryValue = Schema.Struct({
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(600)),
+  keywords: Schema.String.check(Schema.isMaxLength(120)),
+  allProjects: Schema.Boolean,
+  enabled: Schema.Boolean,
+});
+export type MemoryValue = typeof MemoryValue.Type;
+
+export const MemoryItem = Schema.Struct({
+  ...MemoryValue.fields,
+  id: MemoryId,
+  revision: PositiveInt,
+  proposed: Schema.Boolean,
+  updatedAt: IsoDateTime,
+  sourceThreadId: Schema.NullOr(ThreadId),
+  lastUsedAt: Schema.NullOr(IsoDateTime),
+  lastUsedRevision: Schema.NullOr(PositiveInt),
+});
+export type MemoryItem = typeof MemoryItem.Type;
+
+// Null denotes environment preferences, never a wildcard project query.
+export const MemoryScope = Schema.Struct({ projectId: Schema.NullOr(ProjectId) });
+export const MemorySnapshot = Schema.Struct({
+  items: Schema.Array(MemoryItem),
+  available: Schema.Boolean,
+});
+export const MemoryChange = Schema.Struct({
+  ...MemoryScope.fields,
+  id: MemoryId,
+  commandId: CommandId,
+  expectedRevision: NonNegativeInt,
+  sourceMessageId: Schema.optional(MessageId),
+  value: Schema.NullOr(MemoryValue),
+});
+export type MemoryChange = typeof MemoryChange.Type;
+export const MemoryResult = Schema.Literals([
+  "saved",
+  "conflict",
+  "sensitive",
+  "full",
+  "unavailable",
+]);
+export type MemoryResult = typeof MemoryResult.Type;
+
+/** Preview and host use identical matching, ordering and UTF-8 limits. */
+export function selectMemory(
+  project: readonly MemoryItem[],
+  preferences: readonly MemoryItem[],
+  prompt: string,
+  scratch: boolean,
+) {
+  if (/^#no-memory(?:\s|$)/im.test(prompt)) return [];
+  const input = prompt.toLowerCase();
+  const candidates = [
+    ...project.map((item) => ({ item, preference: false })),
+    ...preferences
+      .filter((item) => scratch || item.allProjects)
+      .map((item) => ({ item, preference: true })),
+  ];
+  let remaining = 3200;
+  const encoder = new TextEncoder();
+  return candidates
+    .filter(({ item }) => {
+      if (!item.enabled || item.proposed) return false;
+      const words = item.keywords
+        .toLowerCase()
+        .split(/[,，]/u)
+        .map((word) => word.trim())
+        .filter(Boolean);
+      return !words.length || words.some((word) => input.includes(word));
+    })
+    .sort(
+      (a, b) =>
+        Number(a.preference) - Number(b.preference) ||
+        Number(!!b.item.keywords) - Number(!!a.item.keywords),
+    )
+    .filter(({ item }) => {
+      const size = encoder.encode(JSON.stringify(item.text)).length + 48;
+      if (size > remaining) return false;
+      remaining -= size;
+      return true;
+    })
+    .slice(0, 6);
+}
 
 const PROJECT_SEARCH_ENTRIES_MAX_LIMIT = 200;
 const PROJECT_SEARCH_CONTENTS_MAX_LIMIT = 500;

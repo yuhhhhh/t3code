@@ -24,6 +24,7 @@ import {
   enabledInstanceSettings,
   runOrchestratorV2ProviderReplayScenario,
   type OrchestratorV2ProviderReplayHarness,
+  type ProviderReplayLayerOptions,
 } from "./ProviderReplayHarness.ts";
 import { materializeReplayTranscriptRuntimeInstructions } from "./ReplayRuntimeInstructions.ts";
 
@@ -97,6 +98,9 @@ export interface ReplayFixtureCase {
   readonly fixtureName: string;
   readonly buildInput: () => OrchestratorFixtureInput;
   readonly driver: ProviderOrchestratorReplayVariant;
+  readonly projectDatabase?: (
+    projectId: import("@t3tools/contracts/baseSchemas").ProjectId,
+  ) => NonNullable<ProviderReplayLayerOptions["databaseLayer"]>;
   readonly transformTranscript?: (transcript: ProviderReplayTranscript) => ProviderReplayTranscript;
   /** The instances the ingestor reads snapshots from, such as an endpoint behind a hub. */
   readonly providerInstances?: Partial<ProviderInstanceRegistry["Service"]>;
@@ -151,7 +155,11 @@ const runFixtureProvider = Effect.fn("runOrchestratorReplayFixture")(function* <
     },
   };
 
+  const project = materialized.commands.find((command) => command.type === "thread.create");
   const result = yield* runOrchestratorV2ProviderReplayScenario(scenario, input.harness, {
+    ...(input.projectDatabase && project
+      ? { databaseLayer: input.projectDatabase(project.projectId) }
+      : {}),
     settings: enabledInstanceSettings(input.driver),
     ...(input.providerInstances === undefined
       ? {}

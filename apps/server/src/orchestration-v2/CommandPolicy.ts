@@ -18,6 +18,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+// Set only by the authenticated dispatch handler, never by command payloads or MCP.
+export const CanUseAgentMemory = Context.Reference<boolean>(
+  "t3/orchestration-v2/CanUseAgentMemory",
+  { defaultValue: () => false },
+);
+
 export const CanRememberProjectApproval = Context.Reference<boolean>(
   "t3/orchestration-v2/CanRememberProjectApproval",
   { defaultValue: () => false },

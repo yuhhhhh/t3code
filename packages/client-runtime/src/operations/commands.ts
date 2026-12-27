@@ -218,6 +218,7 @@ interface StartThreadBootstrap {
 }
 
 export interface StartThreadTurnInput extends ThreadCommandInput {
+  readonly skipMemory?: boolean;
   readonly manualContinuationOfRunId?: RunId;
   readonly message: {
     readonly messageId: MessageId;
@@ -950,6 +951,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
                 : { branch: bootstrap.branch }),
             };
     const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+      ...(input.skipMemory ? { skipMemory: true } : {}),
       commandId,
       creationSource: input.creationSource ?? "web",
       threadId: input.threadId,
@@ -977,6 +979,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     return yield* dispatchMessage(
       {
         type: "message.dispatch",
+        ...(input.skipMemory ? { skipMemory: true } : {}),
         commandId,
         createdBy: "user",
         creationSource: input.creationSource ?? "web",
@@ -1015,6 +1018,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   return yield* dispatchMessage(
     {
       type: "message.dispatch",
+      ...(input.skipMemory ? { skipMemory: true } : {}),
       commandId,
       createdBy: "user",
       creationSource: input.creationSource ?? "web",

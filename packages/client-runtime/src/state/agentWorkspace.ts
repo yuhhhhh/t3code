@@ -1,10 +1,23 @@
 import {
   AuthDiagnosticsReadScope,
+  AuthSettingsWriteScope,
   AuthOrchestrationOperateScope,
   sessionGrantsScope,
   type AuthSessionState,
 } from "@t3tools/contracts/auth";
-import { CommandId, MessageId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  selectMemory,
+  type MemoryItem,
+  type MemoryValue,
+  type MemoryResult,
+} from "@t3tools/contracts/project";
+import {
+  CommandId,
+  type ProjectId,
+  MessageId,
+  ThreadId,
+  type EnvironmentId,
+} from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isManagedDriverAllowed } from "@t3tools/contracts/managedPolicy";
 import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
@@ -177,6 +190,7 @@ export interface AgentDraft {
   readonly prompt: string;
   readonly selected: readonly string[];
   readonly mode: AgentMode;
+  readonly skipMemory?: boolean;
 }
 const emptyDraft: AgentDraft = {
   prompt: "",
@@ -210,6 +224,7 @@ interface AgentTarget {
   readonly host: string;
   readonly connected: boolean;
   readonly writable: boolean;
+  readonly canManageMemory?: boolean;
   readonly defaults: ReturnType<typeof agentDefaults>;
 }
 
@@ -261,6 +276,57 @@ export function workspacePage(raw: unknown): WorkspacePage {
     default:
       return "global";
   }
+}
+
+export function memoryLabels(m: M) {
+  return {
+    project: m(msg("Project memory")),
+    global: m(msg("Server preferences")),
+    preview: m(msg("Preview memory")),
+    skip: m(msg("Skip memory this turn")),
+    empty: m(msg("No matching memories")),
+    add: m(msg("Remember")),
+    save: m(msg("Save")),
+    edit: m(msg("Edit")),
+    cancel: m(msg("Cancel")),
+    remove: m(msg("Delete")),
+    pause: m(msg("Disable")),
+    resume: m(msg("Enable")),
+    confirm: m(msg("Confirm")),
+    now: m(msg("Last used")),
+    suggestion: m(msg("Needs confirmation")),
+    search: m(msg("Search memories")),
+    text: m(msg("What should the agent remember?")),
+    keywords: m(msg("Keywords, comma separated (optional)")),
+    share: m(msg("Share with all projects on this server")),
+    local: m(msg("Global agent only")),
+    hint: m(
+      msg(
+        "Start a message with #no-memory to skip recall. Deleting a memory leaves past chats unchanged.",
+      ),
+    ),
+    sensitive: m(msg("Remove credentials or one-time permissions.")),
+    unavailable: m(msg("Memory unavailable")),
+    loading: m(msg("Loading…")),
+    full: m(msg("Memory limit reached (64). Delete an entry first.")),
+    conflict: m(
+      msg("This memory changed on another device. Reopen it to review the latest version."),
+    ),
+  };
+}
+export interface MemoryTarget {
+  readonly sourceMessageId?: MessageId;
+  environmentId: EnvironmentId;
+  projectId: ProjectId | null;
+}
+interface MemoryEditorState {
+  item: MemoryItem | null;
+  value: MemoryValue;
+  deleting: MemoryItem | null;
+  busy: boolean;
+  error: Exclude<MemoryResult, "saved"> | null;
+  search: string;
+  generation: number;
 }
 
 export function workspaceLabels(m: M) {
@@ -380,7 +446,10 @@ export function createAgentWorkspace(input: {
     ReturnType<typeof createThreadEnvironmentAtoms>,
     "startTurn" | "interruptTurn"
   >;
-  readonly projectCommands: Pick<ReturnType<typeof createProjectEnvironmentAtoms>, "openScratch">;
+  readonly projectCommands: Pick<
+    ReturnType<typeof createProjectEnvironmentAtoms>,
+    "openScratch" | "memory" | "changeMemory"
+  >;
   readonly uuid: () => string;
   readonly source: "web" | "mobile";
 }) {
@@ -404,6 +473,8 @@ export function createAgentWorkspace(input: {
         project,
         key: agentProjectKey(project),
         host: host.entry.target.label,
+        canManageMemory:
+          connected && session !== null && sessionGrantsScope(session, AuthSettingsWriteScope),
         connected,
         writable:
           connected &&
@@ -417,6 +488,169 @@ export function createAgentWorkspace(input: {
     }
     return active;
   });
+  const memoryHosts = Atom.make((get) => {
+    const hosts = new Map<EnvironmentId, string>();
+    for (const id of get(input.connected)) {
+      const host = get(input.presentation(id));
+      const session = get(input.session(id));
+      if (host?.entry.enabled && session && sessionGrantsScope(session, AuthSettingsWriteScope))
+        hosts.set(id, host.entry.target.label);
+    }
+    return Array.from(hosts, ([environmentId, host]) => ({ environmentId, host }));
+  });
+  const memory = (target: MemoryTarget) =>
+    input.projectCommands.memory({
+      environmentId: target.environmentId,
+      input: { projectId: target.projectId },
+    });
+  // Mount only while the user is previewing. Coordination uses the host's scratch project.
+  const memoryPreview = Atom.make((get) => {
+    const form = get(draft);
+    const seen = new Set<EnvironmentId>();
+    const selected = get(targets).filter((t) => form.selected.includes(t.key) && t.canManageMemory);
+    return selected.flatMap((t) => {
+      const environmentId = t.project.environmentId;
+      const coordinated = form.mode === "coordinate";
+      if (coordinated && seen.has(environmentId)) return [];
+      seen.add(environmentId);
+      const prefs = get(memory({ environmentId, projectId: null }));
+      const local = coordinated
+        ? undefined
+        : get(memory({ environmentId, projectId: t.project.id }));
+      const loaded =
+        prefs._tag === "Success" &&
+        prefs.value.available &&
+        (!local || (local._tag === "Success" && local.value.available));
+      const prompt = agentBrief(
+        form,
+        selected.filter((x) => x.project.environmentId === environmentId),
+      );
+      const matches =
+        !loaded || form.skipMemory
+          ? []
+          : selectMemory(
+              local?._tag === "Success" ? local.value.items : [],
+              prefs.value.items,
+              prompt,
+              coordinated,
+            );
+      return [
+        {
+          key: t.key,
+          title: coordinated ? t.host : `${t.project.title} · ${t.host}`,
+          matches,
+          status: loaded
+            ? "ready"
+            : prefs._tag === "Initial" || local?._tag === "Initial"
+              ? "loading"
+              : "unavailable",
+        },
+      ] as const;
+    });
+  });
+  const memoryEditor = (target: MemoryTarget, initialText = "") => {
+    const empty: MemoryEditorState = {
+      item: null,
+      value: { text: initialText, keywords: "", allProjects: false, enabled: true },
+      deleting: null,
+      busy: false,
+      error: null,
+      search: "",
+      generation: 0,
+    };
+    const state = Atom.make(empty);
+    const update = (patch: Partial<MemoryEditorState>) =>
+      registry.set(state, { ...registry.get(state), ...patch });
+    const reset = (item: MemoryItem | null = null) => {
+      const { generation } = registry.get(state);
+      update({
+        ...empty,
+        generation: generation + 1,
+        item,
+        value: item
+          ? {
+              text: item.text,
+              keywords: item.keywords,
+              enabled: item.proposed || item.enabled,
+              allProjects: item.allProjects,
+            }
+          : { ...empty.value, text: "" },
+      });
+    };
+    const change = (patch: Partial<MemoryValue>) => {
+      if (!registry.get(state).busy)
+        update({ value: { ...registry.get(state).value, ...patch }, error: null });
+    };
+    const view = Atom.make((get) => {
+      const editor = get(state);
+      const result = get(memory(target));
+      const available = result._tag === "Success" && result.value.available;
+      const query = editor.search.trim().toLowerCase();
+      const rows = available
+        ? result.value.items.filter(
+            (row) =>
+              !query || [row.text, row.keywords].some((x) => x.toLowerCase().includes(query)),
+          )
+        : [];
+      const valid =
+        editor.value.text.trim().length > 0 &&
+        editor.value.text.trim().length <= 600 &&
+        editor.value.keywords.length <= 120;
+      return {
+        ...editor,
+        available,
+        loading: result._tag === "Initial",
+        rows,
+        canSave: available && !editor.busy && valid,
+      };
+    });
+    // Keep IDs for retries whose response was lost, until the draft changes.
+    let last: { key: string; id: string; commandId: CommandId } | undefined;
+    const submit = async (item: MemoryItem | null, value: MemoryValue | null) => {
+      if (registry.get(state).busy) return false;
+      update({ busy: true, error: null });
+      const key = JSON.stringify([item?.id, item?.revision, value]);
+      if (!last || key !== last.key)
+        last = { key, id: item?.id ?? uuid(), commandId: CommandId.make(uuid()) };
+      const result = await runAtomCommand(registry, input.projectCommands.changeMemory, {
+        environmentId: target.environmentId,
+        input: {
+          projectId: target.projectId,
+          commandId: last.commandId,
+          id: last.id,
+          expectedRevision: item?.revision ?? 0,
+          ...(!item && target.sourceMessageId ? { sourceMessageId: target.sourceMessageId } : {}),
+          value: value && {
+            text: value.text.trim(),
+            keywords: value.keywords.trim(),
+            enabled: value.enabled,
+            allProjects: value.allProjects,
+          },
+        },
+      });
+      const outcome = result._tag === "Failure" ? "unavailable" : result.value;
+      if (outcome !== "saved") {
+        update({ error: outcome, busy: false });
+        return false;
+      }
+      last = undefined;
+      reset();
+      return true;
+    };
+    return {
+      view,
+      change,
+      reset,
+      search: (search: string) => update({ search }),
+      confirmDelete: (deleting: MemoryItem | null) => update({ deleting }),
+      save: () => {
+        const { item, value } = registry.get(state);
+        return submit(item, value);
+      },
+      enable: (item: MemoryItem) => submit(item, { ...item, enabled: !item.enabled }),
+      remove: (item: MemoryItem) => submit(item, null),
+    };
+  };
   // Diagnostics span an entire machine, including providers shared by multiple threads.
   // Subscribe only while the process panel is open, once per authorized environment.
   const monitoredHosts = Atom.make((get) => {
@@ -538,6 +772,7 @@ export function createAgentWorkspace(input: {
     const title = form.prompt.trim().split("\n")[0]!.slice(0, 100);
     const threadId = retry?.threadId ?? workspaceThreadId(coordinator, batchId, uuid);
     const turn: StartThreadTurnInput = retry ?? {
+      ...(form.skipMemory ? { skipMemory: true } : {}),
       commandId: CommandId.make(uuid()),
       threadId,
       createdAt,
@@ -620,7 +855,10 @@ export function createAgentWorkspace(input: {
       );
       const failed = progress.flatMap((r) => ("error" in r ? r.keys : []));
       if (!failed.length) batchId = undefined;
-      registry.set(draft, failed.length ? { ...form, selected: failed } : { ...form, prompt: "" });
+      registry.set(
+        draft,
+        failed.length ? { ...form, selected: failed } : { ...form, prompt: "", skipMemory: false },
+      );
     } finally {
       registry.set(busy, false);
     }
@@ -650,6 +888,9 @@ export function createAgentWorkspace(input: {
     batches,
     automation,
     attentionCount,
+    memoryHosts,
+    memoryPreview,
+    memoryEditor,
     monitoredHosts,
     processes,
     draft,

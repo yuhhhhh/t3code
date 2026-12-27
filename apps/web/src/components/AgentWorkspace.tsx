@@ -1,3 +1,4 @@
+import { MemoryButton, MemoryControls } from "./AgentMemory";
 import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -219,6 +220,12 @@ function ProjectPanel({
             </span>
           </span>
         </button>
+        {entry.canManageMemory && !project.isScratch ? (
+          <MemoryButton
+            target={{ environmentId: project.environmentId, projectId: project.id }}
+            title={project.title}
+          />
+        ) : null}
         {overview ? (
           <Button size="icon-xs" variant="ghost-muted" aria-label={gt`Open project`} onClick={open}>
             <ChevronRightIcon />
@@ -319,6 +326,7 @@ function AgentComposer() {
           </Button>
         </div>
       </div>
+      <MemoryControls />
       {coordinated ? (
         <p className="mt-3 text-xs text-muted-foreground">
           <T>One coordinator per machine uses T3 tools to assign work and collect results.</T>

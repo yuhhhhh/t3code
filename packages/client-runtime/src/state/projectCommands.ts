@@ -24,6 +24,7 @@ import {
   createAtomCommandScheduler,
   createEnvironmentCommand,
   createEnvironmentRpcCommand,
+  createEnvironmentRpcSubscriptionAtomFamily,
   createEnvironmentRpcQueryAtomFamily,
 } from "./runtime.ts";
 import { createProject, deleteProject, updateProject } from "../operations/commands.ts";
@@ -233,6 +234,17 @@ export function createProjectEnvironmentAtoms<R, E>(
             ),
           ),
         ),
+      scheduler: projectScheduler,
+      concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
+    }),
+    memory: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:projects:memory",
+      tag: WS_METHODS.projectsMemory,
+      idleTtlMs: 0,
+    }),
+    changeMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:change-memory",
+      tag: WS_METHODS.projectsChangeMemory,
       scheduler: projectScheduler,
       concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
     }),

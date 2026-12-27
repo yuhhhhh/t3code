@@ -18,6 +18,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 
+import * as AgentMemory from "./AgentMemory.ts";
+
 export class ProjectStoreV2Error extends Schema.TaggedError<ProjectStoreV2Error>()(
   "ProjectStoreV2Error",
   {
@@ -84,6 +86,7 @@ function toShell(row: ProjectRow): OrchestrationProjectShell {
 export class ProjectStoreV2 extends Context.Service<
   ProjectStoreV2,
   {
+    readonly memory: Effect.Success<typeof AgentMemory.make>;
     /** Call inside the commit transaction. */
     readonly apply: (event: ApplicationProjectEvent) => Effect.Effect<void, ProjectStoreV2Error>;
     readonly get: (
@@ -321,6 +324,7 @@ export const make = Effect.gen(function* () {
   );
 
   return ProjectStoreV2.of({
+    memory: yield* AgentMemory.make,
     apply,
     get,
     list,

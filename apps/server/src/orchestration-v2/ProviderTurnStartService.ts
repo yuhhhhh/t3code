@@ -502,6 +502,7 @@ export const layer: Layer.Layer<
     const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
     const path = yield* Path.Path;
     const projects = yield* ProjectStore.ProjectStoreV2;
+    const scratchRoot = path.resolve((yield* ServerConfig.ServerConfig).baseDir, "scratch");
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     // Optional so the orchestration core keeps running without the provider registry in tests.
     const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
@@ -2232,6 +2233,31 @@ export const layer: Layer.Layer<
             pullRequests: projection.thread.pullRequests,
             compactionMessageIds: compactionMessageIds(),
           });
+      // Only a direct, authenticated message in its original project can recall saved data.
+      const memoryTurn =
+        providerMessage.memoryProjectId === projection.thread.projectId &&
+        !manualResume &&
+        !goalCommand &&
+        !isProviderCommand(providerMessage) &&
+        !compactionMessageIds().has(run.userMessageId) &&
+        eligibleReply(providerMessage) &&
+        !providerMessage.senderThreadId &&
+        !providerMessage.linkedSender &&
+        !providerMessage.workflowScript &&
+        !providerMessage.context?.guest &&
+        !projection.thread.linkOrigin &&
+        !isDelegatedAppThread(projection.thread) &&
+        !projection.thread.lineage.workflowStep &&
+        !projection.thread.lineage.sideChat
+          ? {
+              projectId: projection.thread.projectId,
+              threadId: projection.thread.id,
+              runId: run.id,
+              prompt: providerMessage.text,
+              scratchRoot,
+            }
+          : undefined;
+      const memory = memoryTurn && (yield* projects.memory.prepare(memoryTurn, providerMessage.id));
       const turnContext = [
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
@@ -2415,7 +2441,7 @@ export const layer: Layer.Layer<
             return handoffBudget({
               tokenCap,
               modelContextWindow,
-              userText: turnContext === "" ? userText : `${turnContext}\n\n${userText}`,
+              userText: [turnContext, memory?.prompt, userText].filter(Boolean).join("\n\n"),
               attachments: promptAttachments,
               providerThread: budgetProviderThread,
               nativeContextEstimate:
@@ -3294,6 +3320,7 @@ export const layer: Layer.Layer<
         retryHandoff.handoffs.length > 0 ||
         pendingAttachments(retryHandoff).length > 0 ||
         sideChatHandoffForThread(loadedProviderThread) !== undefined ||
+        Boolean(memory?.prompt) ||
         turnContext !== "" ||
         noteContinuation;
       // Pending context turns the resume into a prompted turn, which needs no native resume.
@@ -3619,7 +3646,12 @@ export const layer: Layer.Layer<
             ),
             ...(pendingSideChatHandoff === undefined ? [] : [pendingSideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, turnContext]
+          // Refresh the pinned revisions immediately before delivery. Revoked data drops out.
+          const recalled =
+            memoryTurn && memory?.prompt && !compact && !slashCommand
+              ? yield* projects.memory.prepare(memoryTurn)
+              : undefined;
+          const context = [delivery.context, sideChatContext, turnContext, recalled?.prompt ?? ""]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
@@ -3740,6 +3772,8 @@ export const layer: Layer.Layer<
           yield* inlineDeliveryLock.withPermits(1)(
             Effect.gen(function* () {
               if (promptDroppedOnTerminal) return;
+              if (!ranBareCommand && memoryTurn && recalled?.references.length)
+                yield* projects.memory.accepted(memoryTurn, recalled.references);
               // After provider acceptance, failed delivery bookkeeping must not stop live ingestion.
               const nativeThreadId = targetThread.nativeThreadRef?.nativeId;
               yield* Effect.forEach(

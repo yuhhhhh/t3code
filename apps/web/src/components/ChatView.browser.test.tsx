@@ -762,6 +762,114 @@ it("the workspace opens the exact workflow decision, including two questions on 
     .toHaveAttribute("href", expect.stringContaining("taskId=schedule-a"));
 });
 
+it("project memories stay scoped, preview matching entries and skip a single launch", async () => {
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  using _environment = installFakeEnvironment([threadWithHistory("memory", 1)]);
+  const writes: unknown[] = [];
+  const launches: OrchestrationV2ThreadLaunchInput[] = [];
+  const rule = {
+    id: "rule",
+    revision: 2,
+    text: "Preserve intentional repeats",
+    keywords: "retry,重试",
+    enabled: true,
+    proposed: false,
+    allProjects: false,
+    sourceThreadId: null,
+    lastUsedAt: null,
+    lastUsedRevision: null,
+    updatedAt: "2026-06-20T00:00:00.000Z",
+  };
+  using _memory = answerRpc(WS_METHODS.projectsMemory, (input) =>
+    Stream.concat(
+      Stream.make({
+        available: true,
+        items: (input as { projectId: unknown }).projectId === PROJECT_ID ? [rule] : [],
+      }),
+      Stream.never,
+    ),
+  );
+  using _changes = answerRpc(WS_METHODS.projectsChangeMemory, (input) => {
+    writes.push(input);
+    return Effect.succeed("saved");
+  });
+  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, (input) => {
+    const launch = input as OrchestrationV2ThreadLaunchInput;
+    launches.push(launch);
+    return Effect.succeed({ threadId: launch.threadId, sequence: 1 });
+  });
+  await using app = await openApp("/");
+  await userEvent.click(app.getByRole("button", { name: "Project memory · render" }));
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog.getByText(rule.text)).toBeVisible();
+  await userEvent.click(dialog.getByRole("button", { name: "Edit", exact: true }));
+  const editor = dialog.getByRole("textbox", { name: "What should the agent remember?" });
+  await userEvent.fill(editor, "Keep both user requests");
+  await userEvent.click(dialog.getByRole("button", { name: "Save", exact: true }));
+  await vi.waitFor(() =>
+    expect(writes[0]).toMatchObject({
+      projectId: PROJECT_ID,
+      id: "rule",
+      expectedRevision: 2,
+      value: { text: "Keep both user requests" },
+    }),
+  );
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(page.getByRole("checkbox", { name: "Select render" }));
+  const task = app.getByRole("textbox", { name: "Task", exact: true });
+  await userEvent.fill(task, "重试");
+  await userEvent.click(app.getByRole("button", { name: "Preview memory" }));
+  await expect.element(app.getByText(rule.text, { exact: false })).toBeVisible();
+  await userEvent.click(app.getByRole("checkbox", { name: "Skip memory this turn" }));
+  await expect.element(app.getByText(rule.text, { exact: false })).not.toBeInTheDocument();
+  await userEvent.click(app.getByRole("button", { name: /^Run 1/ }));
+  await vi.waitFor(() => expect(launches[0]?.skipMemory).toBe(true));
+  await expect
+    .element(app.getByRole("checkbox", { name: "Skip memory this turn" }))
+    .not.toBeChecked();
+  await userEvent.click(page.getByRole("checkbox", { name: "Select render" }));
+});
+
+it("project memories from ordinary chat messages", async () => {
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  const { innerWidth, innerHeight } = window;
+  await using _viewport = { [Symbol.asyncDispose]: () => page.viewport(innerWidth, innerHeight) };
+  await page.viewport(1250, 870);
+  const thread = threadWithHistory("memory-source", 1);
+  using _environment = installFakeEnvironment([thread]);
+  const writes: unknown[] = [];
+  using _memory = answerRpc(WS_METHODS.projectsMemory, () =>
+    Stream.concat(Stream.make({ available: true, items: [] }), Stream.never),
+  );
+  using _changes = answerRpc(WS_METHODS.projectsChangeMemory, (input) => {
+    writes.push(input);
+    return Effect.succeed("saved");
+  });
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await userEvent.click(app.getByRole("button", { name: "Remember · render" }).first());
+  const dialog = page.getByRole("dialog");
+  await expect
+    .element(dialog.getByRole("textbox", { name: "What should the agent remember?" }))
+    .toBeVisible();
+  await userEvent.click(dialog.getByRole("button", { name: "Remember", exact: true }));
+  await vi.waitFor(() =>
+    expect(writes[0]).toMatchObject({
+      sourceMessageId: expect.any(String),
+      projectId: PROJECT_ID,
+      expectedRevision: 0,
+    }),
+  );
+});
+
 it("the global agent retries only failed projects and coordinates the selection in one supervised thread", async () => {
   using stack = new DisposableStack();
   const style = document.createElement("style");
