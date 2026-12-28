@@ -8,6 +8,8 @@ import {
 import {
   MAIN_AGENT_ID,
   type AgentProfile,
+  type FeishuRequest,
+  type FeishuStatus,
   type AgentChange,
   type AgentChangeResult,
   selectMemory,
@@ -334,6 +336,38 @@ export function agentName(agent: Pick<AgentProfile, "name" | "id">, m: M) {
   return agent.id === MAIN_AGENT_ID && agent.name === "Main" ? profileLabels(m).main : agent.name;
 }
 
+export function feishuLabels(m: M) {
+  return {
+    title: m(msg("Feishu bot")),
+    disabled: m(
+      msg(
+        "Add the Feishu app credentials to secrets/feishu.json on this server and restart CodeOne.",
+      ),
+    ),
+    connecting: m(msg("Connecting to Feishu…")),
+    offline: m(msg("Feishu is offline. Check the app credentials and long connection.")),
+    online: m(msg("Connected to Feishu")),
+    setup: m(
+      msg(
+        "Mention the bot with /bind in your Feishu group. Only enter a code you requested yourself. The sender will be able to run tasks in this project.",
+      ),
+    ),
+    code: m(msg("Pairing code")),
+    bind: m(msg("Link group")),
+    unbind: m(msg("Unlink group")),
+    refresh: m(msg("Refresh")),
+    linked: m(
+      msg(
+        "Mention the bot to start a chat. Mention it again in the same topic to continue. Unlinking keeps existing chats and running tasks.",
+      ),
+    ),
+    group: m(msg("Linked group")),
+    sender: m(msg("Authorized sender")),
+    invalid: m(msg("This code is invalid or expired. Request a new one with /bind.")),
+    taken: m(msg("This project or group is already linked.")),
+    unavailable: m(msg("Could not manage this connection. Check your permissions and try again.")),
+  };
+}
 export function memoryLabels(m: M) {
   return {
     project: m(msg("Project memory")),
@@ -582,7 +616,7 @@ export function createAgentWorkspace(input: {
   >;
   readonly projectCommands: Pick<
     ReturnType<typeof createProjectEnvironmentAtoms>,
-    "openScratch" | "memory" | "changeMemory" | "agents" | "changeAgent"
+    "openScratch" | "memory" | "changeMemory" | "agents" | "changeAgent" | "feishu"
   >;
   readonly uuid: () => string;
   readonly source: "web" | "mobile";
@@ -634,6 +668,28 @@ export function createAgentWorkspace(input: {
   });
   const directory = ({ environmentId, ...scope }: ProjectAgentTarget) =>
     input.projectCommands.agents({ environmentId, input: scope });
+  const feishuEditor = ({ environmentId, projectId }: ProjectAgentTarget) => {
+    const view = Atom.make<{ busy: boolean; status: FeishuStatus | null }>({
+      busy: false,
+      status: null,
+    });
+    const send = async (action: FeishuRequest["action"] = { type: "status" }) => {
+      if (registry.get(view).busy) return;
+      registry.set(view, { ...registry.get(view), busy: true });
+      const result = await runAtomCommand(registry, input.projectCommands.feishu, {
+        environmentId,
+        input: { projectId, action },
+      });
+      registry.set(view, {
+        busy: false,
+        status:
+          result._tag === "Success"
+            ? result.value
+            : { connection: "offline", link: null, error: "unavailable" },
+      });
+    };
+    return { view, send };
+  };
   const changeAgent = async (
     environmentId: EnvironmentId,
     change: AgentChange,
@@ -1132,6 +1188,7 @@ export function createAgentWorkspace(input: {
     directory,
     bindAgent,
     saveAgent,
+    feishuEditor,
     createChat,
     memoryHosts,
     memoryPreview,

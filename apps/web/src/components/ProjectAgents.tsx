@@ -8,6 +8,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  MessagesSquareIcon,
   MessageSquarePlusIcon,
   PencilIcon,
   PlusIcon,
@@ -24,6 +25,7 @@ import {
   agentName,
   proposedAgent,
   profileLabels,
+  feishuLabels,
   memoryLabels,
   type AgentProject,
   type ProjectAgentTarget,
@@ -36,6 +38,124 @@ import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogPanel } from "./ui/dialog";
 import { toastManager } from "./ui/toast";
+
+export function FeishuButton({ entry: { project } }: { entry: AgentProject }) {
+  const t = feishuLabels(useMessages());
+  const [editor] = useState(() =>
+    desk.feishuEditor({ environmentId: project.environmentId, projectId: project.id }),
+  );
+  const { busy, status } = useAtomValue(editor.view);
+  const [open, setOpen] = useState(false);
+  const [code, setCode] = useState("");
+  const link = status?.link;
+  const pairing = status?.connection === "online" && !link;
+  return (
+    <>
+      <Button
+        size="xs"
+        variant="ghost-muted"
+        aria-label={t.title}
+        title={t.title}
+        onClick={() => {
+          setCode("");
+          setOpen(true);
+          void editor.send();
+        }}
+      >
+        <MessagesSquareIcon />
+        <span className="hidden lg:inline">{t.title}</span>
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogPopup>
+          <DialogHeader>
+            <DialogTitle>
+              {t.title} · <bdi>{project.title}</bdi>
+            </DialogTitle>
+          </DialogHeader>
+          <DialogPanel>
+            <div className="flex flex-col gap-4 text-sm">
+              <div className="flex items-center gap-2">
+                <span
+                  className={
+                    status?.connection === "online"
+                      ? "size-2 shrink-0 rounded-full bg-success"
+                      : "size-2 shrink-0 rounded-full bg-muted-foreground"
+                  }
+                />
+                <span className="flex-1">{status ? t[status.connection] : t.connecting}</span>
+                <Button
+                  variant="ghost-muted"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void editor.send()}
+                >
+                  {t.refresh}
+                </Button>
+              </div>
+              {link ? (
+                <>
+                  <div className="rounded-lg border bg-muted/20 p-3 text-xs">
+                    {[
+                      [t.group, link.chatId],
+                      [t.sender, link.senderId],
+                    ].map(([label, id]) => (
+                      <div key={label} className="flex flex-wrap justify-between gap-2 py-1">
+                        <span className="text-muted-foreground">{label}</span>
+                        <code className="break-all">{id}</code>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-muted-foreground">{t.linked}</p>
+                  <Button
+                    variant="outline"
+                    className="self-end"
+                    disabled={busy}
+                    onClick={() => {
+                      setCode("");
+                      void editor.send({ type: "unbind", linkId: link.linkId });
+                    }}
+                  >
+                    {t.unbind}
+                  </Button>
+                </>
+              ) : null}
+              {pairing ? (
+                <>
+                  <p className="text-muted-foreground">{t.setup}</p>
+                  <form
+                    className="flex gap-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (code.trim()) void editor.send({ type: "bind", code: code.trim() });
+                    }}
+                  >
+                    <Input
+                      placeholder={t.code}
+                      aria-label={t.code}
+                      value={code}
+                      autoComplete="off"
+                      spellCheck={false}
+                      maxLength={32}
+                      onChange={(event) => setCode(event.target.value)}
+                    />
+                    <Button type="submit" disabled={busy || !code.trim()}>
+                      {t.bind}
+                    </Button>
+                  </form>
+                </>
+              ) : null}
+              {status?.error ? (
+                <p role="alert" className="text-destructive-foreground">
+                  {t[status.error]}
+                </p>
+              ) : null}
+            </div>
+          </DialogPanel>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+}
 
 export function useNewChat(entry: AgentProject, close?: () => void) {
   const navigate = useNavigate();

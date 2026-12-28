@@ -44,6 +44,7 @@ Most of the following documentation comes from the upstream project. Its store l
 ## Documentation
 
 - [Install and first run](./docs/user/install.md)
+- [Feishu bot setup (中文)](./docs/user/feishu.md)
 - [Remote access from a phone or another machine](./docs/user/remote-access.md)
 - [Permission modes](./docs/user/permission-modes.md)
 - [Source control](./docs/user/source-control.md)

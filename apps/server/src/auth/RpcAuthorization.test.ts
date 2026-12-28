@@ -46,7 +46,8 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
-  it("requires the settings grant to read or change saved memories", () => {
+  it("requires settings access for agent, memory, and Feishu management", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.projectsFeishu)).toBe(AuthSettingsWriteScope);
     expect(requiredScopeForRpcMethod(WS_METHODS.projectsAgents)).toBe(AuthSettingsWriteScope);
     expect(requiredScopeForRpcMethod(WS_METHODS.projectsMemory)).toBe(AuthSettingsWriteScope);
     expect(requiredScopeForRpcMethod(WS_METHODS.projectsChangeAgent)).toBe(AuthSettingsWriteScope);

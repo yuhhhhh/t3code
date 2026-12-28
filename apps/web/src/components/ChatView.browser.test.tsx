@@ -1,3 +1,4 @@
+import type { FeishuRequest } from "@t3tools/contracts/project";
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 import { recordServerClock } from "@t3tools/client-runtime/clock";
 import {
@@ -879,6 +880,48 @@ it("project memories from ordinary chat messages", async () => {
       expectedRevision: 0,
     }),
   );
+});
+
+it("links a Feishu group only to the selected project and lets the operator revoke it", async () => {
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  const { innerWidth, innerHeight } = window;
+  await using _viewport = { [Symbol.asyncDispose]: () => page.viewport(innerWidth, innerHeight) };
+  await page.viewport(1400, 900);
+  using _environment = installFakeEnvironment([threadWithHistory("feishu", 1)], {
+    acceptCommands: true,
+  });
+  const requests: unknown[] = [];
+  let linked = false;
+  using _feishu = answerRpc(WS_METHODS.projectsFeishu, (input: FeishuRequest) => {
+    requests.push(input);
+    if (input.action.type === "bind") linked = true;
+    if (input.action.type === "unbind") linked = false;
+    return Effect.succeed({
+      connection: "online" as const,
+      link: linked ? { linkId: "binding", senderId: "ou_user", chatId: "oc_group" } : null,
+    });
+  });
+  await using app = await openApp("/");
+  const sidebar = app.getByRole("navigation", { name: "Agent workspace" });
+  await userEvent.click(sidebar.getByRole("button", { name: "Projects", exact: true }));
+  await userEvent.click(app.getByRole("button", { name: "Feishu bot" }));
+  const dialog = page.getByRole("dialog");
+  const field = dialog.getByRole("textbox", { name: "Pairing code" });
+  await expect.element(field).toBeVisible();
+  await userEvent.fill(field, "1234567890abcdef");
+  await userEvent.click(dialog.getByRole("button", { name: "Link group", exact: true }));
+  await expect.element(dialog.getByText("ou_user")).toBeVisible();
+  await userEvent.click(dialog.getByRole("button", { name: "Unlink group" }));
+  await expect.element(field).toBeVisible();
+  expect(requests).toEqual([
+    { projectId: PROJECT_ID, action: { type: "status" } },
+    { projectId: PROJECT_ID, action: { type: "bind", code: "1234567890abcdef" } },
+    { projectId: PROJECT_ID, action: { type: "unbind", linkId: "binding" } },
+  ]);
 });
 
 it("separates project agents, chat defaults, and a single addressed turn", async () => {

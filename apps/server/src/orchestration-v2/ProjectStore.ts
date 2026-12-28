@@ -18,6 +18,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 
+import * as Feishu from "../feishu/FeishuStore.ts";
 import * as ProjectAgents from "./ProjectAgents.ts";
 import * as AgentMemory from "./AgentMemory.ts";
 
@@ -87,6 +88,7 @@ function toShell(row: ProjectRow): OrchestrationProjectShell {
 export class ProjectStoreV2 extends Context.Service<
   ProjectStoreV2,
   {
+    readonly feishu: Effect.Success<typeof Feishu.make>;
     readonly agents: Effect.Success<typeof ProjectAgents.make>;
     readonly memory: Effect.Success<typeof AgentMemory.make>;
     /** Call inside the commit transaction. */
@@ -326,6 +328,7 @@ export const make = Effect.gen(function* () {
   );
 
   return ProjectStoreV2.of({
+    feishu: yield* Feishu.make,
     agents: yield* ProjectAgents.make,
     memory: yield* AgentMemory.make,
     apply,

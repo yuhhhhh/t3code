@@ -221,6 +221,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectsSearchContents]: "workspace",
   [WS_METHODS.projectsSearchEntries]: "workspace",
   [WS_METHODS.projectsWriteFile]: "workspace",
+  [WS_METHODS.projectsFeishu]: "orchestration",
   [WS_METHODS.projectsAgents]: "orchestration",
   [WS_METHODS.projectsMemory]: "orchestration",
   [WS_METHODS.projectsChangeAgent]: "orchestration",

@@ -63,7 +63,7 @@ import { readIssueListPreferences } from "./issue/issueListPreferences";
 import { useEnvironmentLookups, useSortedProjectGroups } from "./CommandPaletteLookups";
 import { openCommandPalette } from "../commandPaletteBus";
 import { isElectron } from "../env";
-import { ProjectRoles, useNewChat } from "./ProjectAgents";
+import { FeishuButton, ProjectRoles, useNewChat } from "./ProjectAgents";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { cn } from "../lib/utils";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
@@ -186,10 +186,13 @@ function ProjectPanel({ entry }: { entry: AgentProject }) {
           </span>
         </button>
         {entry.canManageMemory && !project.isScratch ? (
-          <MemoryButton
-            target={{ environmentId: project.environmentId, projectId: project.id }}
-            title={project.title}
-          />
+          <>
+            {writable ? <FeishuButton entry={entry} /> : null}
+            <MemoryButton
+              target={{ environmentId: project.environmentId, projectId: project.id }}
+              title={project.title}
+            />
+          </>
         ) : null}
         <Button
           size="icon-xs"

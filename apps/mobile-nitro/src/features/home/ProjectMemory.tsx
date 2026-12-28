@@ -4,6 +4,7 @@ import {
   type AgentChangeResult,
 } from "@t3tools/contracts/project";
 import {
+  feishuLabels,
   memoryLabels,
   type MemoryTarget,
   type ProjectAgentTarget,
@@ -59,6 +60,78 @@ function MemorySheet() {
       )}
     </ScrollPage>
   ) : null;
+}
+
+export function FeishuPanel({ target }: { target: ProjectAgentTarget }) {
+  const t = feishuLabels(useMessages());
+  const [editor] = useState(() => desk.feishuEditor(target));
+  const { busy, status } = useAtomValue(editor.view);
+  const [open, setOpen] = useState(false);
+  const [code, setCode] = useState("");
+  const link = status?.link;
+  return (
+    <View layout={{ gap: 8 }}>
+      <Button
+        compact
+        tone="secondary"
+        label={(open ? "▾ " : "▸ ") + t.title}
+        onPress={() => {
+          if (!open) {
+            setCode("");
+            void editor.send();
+          }
+          setOpen(!open);
+        }}
+      />
+      {open ? (
+        <>
+          <Text>{status ? t[status.connection] : t.connecting}</Text>
+          {link ? (
+            <>
+              <Text>{t.group + " · " + link.chatId}</Text>
+              <Text>{t.sender + " · " + link.senderId}</Text>
+              <Text>{t.linked}</Text>
+              <Button
+                compact
+                tone="secondary"
+                label={t.unbind}
+                disabled={busy}
+                onPress={() => {
+                  setCode("");
+                  void editor.send({ type: "unbind", linkId: link.linkId });
+                }}
+              />
+            </>
+          ) : status?.connection === "online" ? (
+            <>
+              <Text>{t.setup}</Text>
+              <TextInput
+                placeholder={t.code}
+                defaultValue={code}
+                onTextChanged={({ text }) => setCode(text)}
+                layout={{ minHeight: 36 }}
+              />
+              <Button
+                compact
+                tone="primary"
+                disabled={busy || !code.trim()}
+                label={t.bind}
+                onPress={() => void editor.send({ type: "bind", code: code.trim() })}
+              />
+            </>
+          ) : null}
+          {status?.error ? <Text>{t[status.error]}</Text> : null}
+          <Button
+            compact
+            tone="secondary"
+            label={t.refresh}
+            disabled={busy}
+            onPress={() => void editor.send()}
+          />
+        </>
+      ) : null}
+    </View>
+  );
 }
 
 export function RoleEditor({ target }: { target: ProjectAgentTarget }) {

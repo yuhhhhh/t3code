@@ -15,6 +15,8 @@ import * as SourceControlBuiltInDrivers from "../sourceControl/builtInDrivers.ts
 import * as ServerSourceControlHost from "../sourceControl/ServerSourceControlHost.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { normalize as normalizeFeishu } from "@larksuiteoapi/node-sdk";
+import * as FeishuBridge from "../feishu/FeishuBridge.ts";
 import * as WorkflowAgentThreads from "../workflows/WorkflowAgentThreads.ts";
 import { agentMessageId, WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import { WorkflowForge, unavailable as unavailableForge } from "../workflows/WorkflowForge.ts";
@@ -5169,6 +5171,169 @@ const layerWorkflowAgentThreads = WorkflowAgentThreads.layer.pipe(
     ),
   ),
 );
+
+it.layer(layerSharedApplicationDataPlaneTest)("Feishu", (it) => {
+  it.effect(
+    "pairs a sender, deduplicates delivery and continues only the bound project topic",
+    () =>
+      Effect.gen(function* () {
+        const projectId = ProjectId.make("feishu-project");
+        const store = (yield* ProjectStore.ProjectStoreV2).feishu;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* seedProject({
+          projectId,
+          title: "Feishu",
+          workspaceRoot: "/tmp/feishu-project",
+          defaultModelSelection: modelSelection,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        });
+        const { agents } = yield* ProjectStore.ProjectStoreV2;
+        assert.equal(
+          yield* agents.change({
+            type: "save",
+            id: "review",
+            projectId,
+            name: "Review",
+            enabled: true,
+            instructions: "Check test coverage",
+            expectedRevision: 0,
+          }),
+          "saved",
+        );
+        const driver = yield* FeishuBridge.makeDriver;
+        store.setConnection("app", "online");
+        const replies: string[] = [];
+        const cards: string[] = [];
+        const channel: Parameters<typeof FeishuBridge.pump>[2] = {
+          send: (_chat, body, opts) => {
+            assert.isTrue(opts?.replyInThread);
+            if ("text" in body) replies.push(body.text);
+            if ("card" in body) cards.push(JSON.stringify(body.card));
+            return Promise.resolve({ messageId: "card-" + cards.length });
+          },
+          updateCard: (_id, card) => {
+            cards.push(JSON.stringify(card));
+            return Promise.resolve();
+          },
+        };
+        const message = Effect.fnUntraced(function* (
+          messageId: string,
+          content: string,
+          rootId?: string,
+          senderId = "ou_user",
+          mentionedBot = true,
+        ) {
+          const created = DateTime.toEpochMillis(yield* DateTime.now);
+          const msg = yield* Effect.promise(() =>
+            normalizeFeishu(
+              {
+                sender: { sender_type: "user", sender_id: { open_id: senderId } },
+                message: {
+                  message_id: messageId,
+                  chat_id: "group-1",
+                  chat_type: "group",
+                  message_type: "text",
+                  create_time: String(created),
+                  content: JSON.stringify({ text: (mentionedBot ? "@_user_1 " : "") + content }),
+                  mentions: mentionedBot ? [{ key: "@_user_1", id: { open_id: "ou_bot" } }] : [],
+                  ...(rootId ? { root_id: rootId } : {}),
+                },
+              },
+              { botIdentity: { openId: "ou_bot", name: "CodeOne" }, includeRaw: true },
+            ),
+          );
+          yield* FeishuBridge.handleMessage(store, driver, channel, msg);
+        });
+        yield* message("expire", "/bind");
+        const expired = replies.pop()?.match(/[a-f0-9]{16}/u)?.[0] ?? "";
+        yield* TestClock.adjust("5 minutes");
+        assert.equal(
+          (yield* store.manage({ projectId, action: { type: "bind", code: expired } })).error,
+          "invalid",
+        );
+        yield* message("pair", "/bind");
+        const code = replies[0]?.match(/[a-f0-9]{16}/u)?.[0] ?? "";
+        assert.lengthOf(code, 16);
+        const action = { type: "bind", code } as const;
+        const { link } = yield* store.manage({ projectId, action });
+        assert.isNotNull(link);
+        assert.equal((yield* store.manage({ projectId, action })).error, "invalid");
+        yield* message("ignored", "not mentioned", undefined, "ou_user", false);
+        yield* message("guest", "not authorized", undefined, "ou_guest");
+        yield* message("first", "Fix the failing test.");
+        yield* message("first", "Fix the failing test.");
+        yield* message("followup", "@[Review] Run the suite.", "first");
+        const pending = yield* store.pending();
+        assert.lengthOf(pending, 1);
+        const first = pending[0]!;
+        assert.equal(first.prompt, "Fix the failing test.");
+        yield* FeishuBridge.pump(store, driver, channel);
+        assert.lengthOf(cards, 1);
+        assert.isFalse(cards[0]!.includes("Fix the failing test."));
+        const launched = yield* orchestrator.getThreadProjection(first.threadId);
+        assert.equal(launched.thread.projectId, projectId);
+        assert.equal(launched.thread.runtimeMode, "approval-required");
+        assert.equal(launched.runs.length, 1);
+        assert.equal(yield* driver.dispatch(first), launched.runs[0]?.id);
+        const [next] = yield* store.pending();
+        assert.equal(next?.threadId, first.threadId);
+        yield* FeishuBridge.pump(store, driver, channel);
+        const continued = yield* orchestrator.getThreadProjection(first.threadId);
+        assert.lengthOf(continued.runs, 2);
+        assert.deepEqual(
+          continued.messages.map((m) => m.projectAgent?.id),
+          ["main", "review"],
+        );
+        yield* message("status", "/status", "first");
+        assert.lengthOf(replies, 2);
+        yield* message("new", "New chat");
+        const [second] = yield* store.pending();
+        assert.isDefined(second);
+        assert.notEqual(second?.threadId, first.threadId);
+        // A failed Feishu post must never run the user's prompt a second time.
+        yield* FeishuBridge.pump(store, driver, {
+          ...channel,
+          send: () => Promise.reject(new Error("offline")),
+        });
+        yield* TestClock.adjust("2 seconds");
+        const [retry] = yield* store.pending();
+        assert.equal(retry?.prompt, null);
+        assert.equal(retry?.failures, 1);
+        yield* FeishuBridge.pump(store, driver, channel);
+        assert.lengthOf((yield* orchestrator.getThreadProjection(second!.threadId)).runs, 1);
+        assert.lengthOf(cards, 3);
+        yield* TestClock.adjust("5 seconds");
+        yield* FeishuBridge.pump(
+          store,
+          { ...driver, status: () => Effect.succeed("completed" as const) },
+          channel,
+        );
+        assert.lengthOf(cards, 6);
+        assert.deepEqual(yield* store.pending(), []);
+        store.setConnection("different-app", "online");
+        assert.equal(
+          (yield* store.manage({ projectId, action: { type: "status" } })).connection,
+          "offline",
+        );
+        yield* message("other-app", "do not route another app into the project");
+        store.setConnection("app", "online");
+        assert.deepEqual(yield* store.pending(), []);
+        yield* message("pending", "Do not start after unlink");
+        yield* store.manage({ projectId, action: { type: "unbind", linkId: link!.linkId } });
+        yield* message("late", "Try again", "first");
+        assert.deepEqual(yield* store.pending(), []);
+        assert.lengthOf((yield* orchestrator.getThreadProjection(first.threadId)).runs, 2);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerWorkflowAgentThreadsDependencies,
+            ProjectStore.layer,
+            NodeCrypto.layerSecureRandom,
+          ),
+        ),
+      ),
+  );
+});
 
 it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
   it.effect.each([

@@ -1,4 +1,4 @@
-import { MemoryEditor, RoleEditor } from "./ProjectMemory";
+import { FeishuPanel, MemoryEditor, RoleEditor } from "./ProjectMemory";
 import type { OpenThread as OpenThreadRef } from "./HostPressurePill";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -160,9 +160,16 @@ function AgentCard({
         />
       ) : null}
       {!folded && entry.canManageMemory && !entry.project.isScratch ? (
-        <MemoryPanel
-          target={{ environmentId: entry.project.environmentId, projectId: entry.project.id }}
-        />
+        <>
+          <MemoryPanel
+            target={{ environmentId: entry.project.environmentId, projectId: entry.project.id }}
+          />
+          {entry.writable ? (
+            <FeishuPanel
+              target={{ environmentId: entry.project.environmentId, projectId: entry.project.id }}
+            />
+          ) : null}
+        </>
       ) : null}
       {!folded &&
         (all ? sessions : sessions.slice(0, 4)).map((node) => (

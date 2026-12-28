@@ -4714,6 +4714,14 @@ const layerWsRpc = (
                   Effect.ignoreCause({ log: true }),
                 ),
             }),
+          [WS_METHODS.projectsFeishu]: (input) =>
+            currentSession.scopes.includes(AuthOrchestrationOperateScope)
+              ? projectStore.feishu.manage(input)
+              : Effect.succeed({
+                  connection: "disabled" as const,
+                  link: null,
+                  error: "unavailable" as const,
+                }),
           [WS_METHODS.projectsAgents]: (input) => projectStore.agents.subscribe(input),
           [WS_METHODS.projectsChangeAgent]: (input) => projectStore.agents.change(input),
           [WS_METHODS.projectsMemory]: ({ projectId }) => projectStore.memory.subscribe(projectId),

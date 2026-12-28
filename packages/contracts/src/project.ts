@@ -19,6 +19,27 @@ import {
   type UnknownUnionMember,
 } from "./baseSchemas.ts";
 
+export const FeishuRequest = Schema.Struct({
+  projectId: ProjectId,
+  action: Schema.Union([
+    Schema.Struct({ type: Schema.Literal("status") }),
+    Schema.Struct({
+      type: Schema.Literal("bind"),
+      code: TrimmedNonEmptyString.check(Schema.isMaxLength(32)),
+    }),
+    Schema.Struct({ type: Schema.Literal("unbind"), linkId: TrimmedNonEmptyString }),
+  ]),
+});
+export type FeishuRequest = typeof FeishuRequest.Type;
+export const FeishuStatus = Schema.Struct({
+  connection: Schema.Literals(["disabled", "connecting", "online", "offline"]),
+  link: Schema.NullOr(
+    Schema.Struct({ linkId: Schema.String, chatId: Schema.String, senderId: Schema.String }),
+  ),
+  error: Schema.optionalKey(Schema.Literals(["invalid", "taken", "unavailable"])),
+});
+export type FeishuStatus = typeof FeishuStatus.Type;
+
 export const MAIN_AGENT_ID = "main";
 const AgentId = TrimmedNonEmptyString.check(
   Schema.isMaxLength(80),

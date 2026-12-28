@@ -242,6 +242,12 @@ export function createProjectEnvironmentAtoms<R, E>(
       tag: WS_METHODS.projectsAgents,
       idleTtlMs: 0,
     }),
+    feishu: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:feishu",
+      tag: WS_METHODS.projectsFeishu,
+      scheduler: projectScheduler,
+      concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
+    }),
     changeAgent: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:projects:change-agent",
       tag: WS_METHODS.projectsChangeAgent,

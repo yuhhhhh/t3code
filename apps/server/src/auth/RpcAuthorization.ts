@@ -182,6 +182,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.issuesLinkedThreads]: AuthOrchestrationReadScope,
   [WS_METHODS.guestShareList]: AuthOrchestrationReadScope,
   [WS_METHODS.issueTrackersList]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectsFeishu]: AuthSettingsWriteScope,
   [WS_METHODS.projectsAgents]: AuthSettingsWriteScope,
   [WS_METHODS.projectsMemory]: AuthSettingsWriteScope,
   [WS_METHODS.projectsChangeAgent]: AuthSettingsWriteScope,

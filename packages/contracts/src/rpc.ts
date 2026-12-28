@@ -543,6 +543,8 @@ import {
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
 import {
+  FeishuRequest,
+  FeishuStatus,
   AgentScope,
   AgentChange,
   AgentDirectory,
@@ -564,6 +566,7 @@ export const WS_METHODS = {
   projectsSearchEntries: "projects.searchEntries",
   projectsWriteFile: "projects.writeFile",
   projectsMutate: "projects.mutate",
+  projectsFeishu: "projects.feishu",
   projectsAgents: "projects.agents",
   projectsChangeAgent: "projects.changeAgent",
   projectsMemory: "projects.memory",
@@ -1900,6 +1903,11 @@ const WsProjectsMutateRpc = Rpc.make(WS_METHODS.projectsMutate, {
   error: Schema.Union([ProjectMutationError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectsFeishuRpc = Rpc.make(WS_METHODS.projectsFeishu, {
+  payload: FeishuRequest,
+  success: FeishuStatus,
+  error: EnvironmentAuthorizationError,
+});
 const WsProjectsAgentsRpc = Rpc.make(WS_METHODS.projectsAgents, {
   payload: AgentScope,
   success: AgentDirectory,
@@ -3027,6 +3035,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsReadFileRpc,
   WsProjectsSearchContentsRpc,
   WsProjectsSearchEntriesRpc,
+  WsProjectsFeishuRpc,
   WsProjectsAgentsRpc,
   WsProjectsChangeAgentRpc,
   WsProjectsMemoryRpc,

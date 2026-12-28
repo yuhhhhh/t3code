@@ -57,6 +57,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.issuesSetState]: AuthSourceControlWriteScope,
   [WS_METHODS.issuesReact]: AuthSourceControlWriteScope,
   // A tracker credential and a project's binding are settings, saved under the same grant.
+  [WS_METHODS.projectsFeishu]: AuthSettingsWriteScope,
   [WS_METHODS.projectsAgents]: AuthSettingsWriteScope,
   [WS_METHODS.projectsMemory]: AuthSettingsWriteScope,
   [WS_METHODS.projectsChangeAgent]: AuthSettingsWriteScope,
