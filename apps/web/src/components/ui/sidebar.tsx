@@ -913,6 +913,8 @@ const sidebarMenuButtonVariants = cva(
       },
       variant: {
         default: "font-medium text-sidebar-muted-foreground/80",
+        workspace:
+          "h-9 text-sidebar-muted-foreground data-[active=true]:bg-primary/9 data-[active=true]:font-semibold data-[active=true]:text-primary data-[active=true]:[&>svg]:text-primary",
         outline: "bg-sidebar-control-surface ring-1 ring-sidebar-border",
       },
     },

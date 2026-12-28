@@ -1,3 +1,9 @@
+import { ProjectMemorySheet } from "../home/ProjectMemory";
+import {
+  agentStatus,
+  threadTaskState,
+  memoryLabels,
+} from "@t3tools/client-runtime/state/agent-workspace";
 import * as Dialog from "../../components/ui/Dialog";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
@@ -40,6 +46,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { useAtomValue } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
 } from "@t3tools/contracts/auth";
@@ -726,7 +733,15 @@ function ThreadRouteHeader(
       resolveProjectDisplayTitle(project, projects, projectGroupingSettings))
     : null;
   const subtitle =
-    statusLabel ?? [projectTitle, environmentLabel, originLabel].filter(Boolean).join(" · ");
+    statusLabel ??
+    [
+      projectTitle,
+      headerProps.thread ? agentStatus(threadTaskState(headerProps.thread), m) : null,
+      environmentLabel,
+      originLabel,
+    ]
+      .filter(Boolean)
+      .join(" · ");
   return (
     <ThreadHeader
       {...headerProps}
@@ -1593,6 +1608,22 @@ function ThreadRouteContent(
     props.inspectorPresentation ? null : selectedThreadDetailRef,
   );
   const activityItems: AppBarMenuItem[] = [];
+  const canManageMemory = useEnvironmentScope(
+    selectedThread?.environmentId ?? null,
+    AuthSettingsWriteScope,
+  );
+  const [memoryThread, setMemoryThread] = useState<string | null>(null);
+  const memoryProject =
+    canManageMemory && selectedThreadProject && !selectedThreadProject.isScratch
+      ? selectedThreadProject
+      : null;
+  if (memoryProject)
+    activityItems.push({
+      id: "project-memory",
+      title: memoryLabels(m).project,
+      icon: "book",
+      onPress: () => setMemoryThread(routeThreadIdentity),
+    });
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
       id: "thread-agents",
@@ -1648,6 +1679,14 @@ function ThreadRouteContent(
   return (
     <>
       {inspectorHeader}
+      {memoryProject && memoryThread && memoryThread === routeThreadIdentity ? (
+        <ProjectMemorySheet
+          key={memoryProject.id}
+          title={`${memoryLabels(m).project} · ${memoryProject.title}`}
+          target={{ environmentId: memoryProject.environmentId, projectId: memoryProject.id }}
+          onClose={() => setMemoryThread(null)}
+        />
+      ) : null}
       {!props.inspectorPresentation && inspectorContent ? (
         <Inspector
           // A route's own inspector (files) opens once per thread; going back keeps the user's choice.

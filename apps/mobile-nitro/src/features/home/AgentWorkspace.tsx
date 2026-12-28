@@ -1,3 +1,4 @@
+import { MemoryEditor } from "./ProjectMemory.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import {
   attentionReason,
@@ -11,7 +12,12 @@ import {
   agentProjectModel,
   agentResultLabel,
   agentStatus,
-  agentBranchActive,
+  taskLabels,
+  taskMemberState,
+  matchingProjects,
+  sortedProcesses,
+  type ProcessSort,
+  type ActivityFilter,
   processTitle,
   processMessage,
   type WorkspacePage,
@@ -59,8 +65,7 @@ function AgentRow({
             {thread.title}
           </Text>
           <Text fontSize={13} color={theme.muted}>
-            {agentStatus(entry.connected ? node.state : "offline", m)} ·{" "}
-            {thread.modelSelection.model}
+            {agentStatus(taskMemberState(entry, node), m)} · {thread.modelSelection.model}
             {thread.branch ? ` · ${thread.branch}` : ""}
           </Text>
         </Pressable>
@@ -90,24 +95,12 @@ function AgentRow({
   );
 }
 
-function AgentCard({
-  overview,
-  entry,
-  selected,
-  busy,
-  onOpen,
-}: {
-  overview: boolean;
-  entry: AgentProject;
-  selected: boolean;
-  busy: boolean;
-  onOpen: OpenThread;
-}) {
+function AgentCard({ entry, onOpen }: { entry: AgentProject; onOpen: OpenThread }) {
   const m = useMessages();
   const theme = useTheme();
   const [folded, setFolded] = useState(false);
   const [all, setAll] = useState(false);
-  const agents = overview ? entry.agents.filter((node) => agentBranchActive(node)) : entry.agents;
+  const agents = entry.agents;
   if (entry.project.isScratch && !agents.length) return null;
   return (
     <View
@@ -121,10 +114,9 @@ function AgentCard({
       ) : (
         <Button
           fullWidth
-          tone={selected ? "primary" : "secondary"}
-          disabled={overview && (busy || (!entry.writable && !selected))}
-          label={`${overview ? (selected ? "✓ " : "") : folded ? "▸ " : "▾ "}${entry.project.title}`}
-          onPress={() => (overview ? desk.toggle(entry.key) : setFolded(!folded))}
+          tone="secondary"
+          label={`${folded ? "▸" : "▾"} ${entry.project.title}`}
+          onPress={() => setFolded(!folded)}
         />
       )}
       <Text fontSize={13} color={theme.muted}>
@@ -164,156 +156,11 @@ function MemoryPanel({ target, host }: { target: MemoryTarget; host?: string }) 
       <Button
         compact
         tone="text"
-        label={`${open ? "▾" : "▸"} ${host ? labels.global + " · " + host : labels.project}`}
+        label={`${open ? "▾" : "▸"} ${host ? (target.projectId === null ? labels.global : labels.project) + " · " + host : labels.project}`}
         onPress={() => setOpen(!open)}
       />
       {open ? <MemoryEditor target={target} /> : null}
     </>
-  );
-}
-
-function MemoryEditor({ target }: { target: MemoryTarget }) {
-  const theme = useTheme();
-  const labels = memoryLabels(useMessages());
-  const [editor] = useState(() => desk.memoryEditor(target));
-  const form = useAtomValue(editor.view);
-  if (!form.available)
-    return (
-      <Text fontSize={13} color={theme.muted}>
-        {form.loading ? labels.loading : labels.unavailable}
-      </Text>
-    );
-  return (
-    <View layout={{ gap: 6 }}>
-      <View layout={{ padding: 10 }} style={{ background: theme.subtleStrong, cornerRadius: 10 }}>
-        <TextInput
-          key={"text" + form.generation}
-          multiline
-          placeholder={labels.text}
-          defaultValue={form.value.text}
-          onTextChanged={({ text: value }) => editor.change({ text: value })}
-          layout={{ minHeight: 64 }}
-        />
-      </View>
-      <View layout={{ padding: 10 }} style={{ background: theme.subtleStrong, cornerRadius: 10 }}>
-        <TextInput
-          key={"keywords" + form.generation}
-          placeholder={labels.keywords}
-          defaultValue={form.value.keywords}
-          onTextChanged={({ text: value }) => editor.change({ keywords: value })}
-          layout={{ minHeight: 28 }}
-        />
-      </View>
-      <Text fontSize={13} color={theme.muted}>
-        {String(form.value.text.length)}/600
-      </Text>
-      {target.projectId === null ? (
-        <Button
-          compact
-          tone={form.value.allProjects ? "primary" : "secondary"}
-          label={(form.value.allProjects ? "✓ " : "") + labels.share}
-          disabled={form.busy}
-          onPress={() => editor.change({ allProjects: !form.value.allProjects })}
-        />
-      ) : null}
-      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        <Button
-          compact
-          tone="primary"
-          label={form.item ? labels.save : labels.add}
-          disabled={!form.canSave}
-          onPress={() => void editor.save()}
-        />
-        {form.item ? (
-          <Button
-            compact
-            tone="text"
-            label={labels.cancel}
-            disabled={form.busy}
-            onPress={() => editor.reset()}
-          />
-        ) : null}
-      </View>
-      {form.error ? (
-        <Text fontSize={13} color={theme.muted}>
-          {labels[form.error]}
-        </Text>
-      ) : null}
-      <Text fontSize={13} color={theme.muted}>
-        {labels.hint}
-      </Text>
-      <View layout={{ padding: 10 }} style={{ background: theme.subtleStrong, cornerRadius: 10 }}>
-        <TextInput
-          key={"search" + form.generation}
-          placeholder={labels.search}
-          defaultValue={form.search}
-          onTextChanged={({ text: value }) => editor.search(value)}
-          layout={{ minHeight: 28 }}
-        />
-      </View>
-      {!form.rows.length ? (
-        <Text fontSize={13} color={theme.muted}>
-          {labels.empty}
-        </Text>
-      ) : null}
-      {form.rows.map((row) => (
-        <View key={row.id} layout={{ gap: 6 }}>
-          <Text fontSize={15} color={theme.foreground}>
-            {row.text}
-          </Text>
-          <Text fontSize={13} color={theme.muted}>
-            {[
-              row.proposed ? labels.suggestion : null,
-              target.projectId === null ? (row.allProjects ? labels.share : labels.local) : null,
-              row.keywords,
-              "v" + row.revision,
-              row.updatedAt.slice(0, 10),
-              row.lastUsedAt
-                ? labels.now + " v" + row.lastUsedRevision + " · " + row.lastUsedAt.slice(0, 10)
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </Text>
-          <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {form.deleting?.id === row.id ? (
-              <>
-                <Button compact label={labels.cancel} onPress={() => editor.confirmDelete(null)} />
-                <Button
-                  compact
-                  tone="secondary"
-                  disabled={form.busy}
-                  label={labels.confirm + " · " + labels.remove}
-                  onPress={() => void editor.remove(form.deleting!)}
-                />
-              </>
-            ) : (
-              <>
-                <Button
-                  compact
-                  label={row.proposed ? labels.confirm : row.enabled ? labels.pause : labels.resume}
-                  disabled={form.busy || !!form.item}
-                  onPress={() => void editor.enable(row)}
-                />
-                <Button
-                  compact
-                  label={labels.edit}
-                  disabled={form.busy}
-                  onPress={() => editor.reset(row)}
-                />
-                <Button
-                  compact
-                  tone="text"
-                  label={labels.remove}
-                  disabled={form.busy || !!form.item}
-                  onPress={() => editor.confirmDelete(row)}
-                />
-              </>
-            )}
-          </View>
-        </View>
-      ))}
-    </View>
   );
 }
 
@@ -350,37 +197,118 @@ function MemoryPreview() {
   );
 }
 
+function ProjectPicker() {
+  const m = useMessages();
+  const t = taskLabels(m);
+  const { entries } = useAtomValue(desk.groups);
+  const busy = useAtomValue(desk.busy);
+  const { chosen, showHost } = useAtomValue(desk.selection);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  return (
+    <View layout={{ gap: 6 }}>
+      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {chosen.map(({ key, entry }) => (
+          <Button
+            key={key}
+            compact
+            disabled={busy}
+            label={`${entry?.project.title ?? key}${entry && showHost ? " · " + entry.host : ""} ×`}
+            tone="secondary"
+            onPress={() => desk.toggle(key)}
+          />
+        ))}
+        <Button
+          compact
+          tone="text"
+          disabled={busy}
+          label={open ? m(msg("Done")) : "+ " + t.projects}
+          onPress={() => {
+            setQuery("");
+            setOpen(!open);
+          }}
+        />
+      </View>
+      {open ? (
+        <View layout={{ gap: 6 }}>
+          <TextInput
+            placeholder={t.search}
+            onTextChanged={(change) => setQuery(change.text)}
+            layout={{ minHeight: 38 }}
+          />
+          {matchingProjects(entries, query).map((entry) => {
+            const selected = chosen.some((item) => item.key === entry.key);
+            return (
+              <Button
+                key={entry.key}
+                compact
+                tone={selected ? "primary" : "secondary"}
+                disabled={busy || (!entry.writable && !selected)}
+                label={`${selected ? "✓ " : ""}${entry.project.title} · ${entry.host} · ${agentProjectModel(entry, m)}`}
+                onPress={() => desk.toggle(entry.key)}
+              />
+            );
+          })}
+          <Button
+            compact
+            tone="text"
+            disabled={busy}
+            label={chosen.length ? m(msg("Clear selection")) : m(msg("Select all"))}
+            onPress={desk.selectAll}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function MemoryControls() {
-  const labels = memoryLabels(useMessages());
+  const m = useMessages();
+  const labels = memoryLabels(m);
+  const t = taskLabels(m);
   const hosts = useAtomValue(desk.memoryHosts);
+  const { chosen } = useAtomValue(desk.selection);
+  const count = useAtomValue(desk.memoryCount);
   const form = useAtomValue(desk.draft);
   const busy = useAtomValue(desk.busy);
   const [preview, setPreview] = useState(false);
   if (!hosts.length) return null;
   return (
     <View layout={{ gap: 6 }}>
-      {hosts.map(({ host, environmentId }) => (
-        <MemoryPanel key={environmentId} host={host} target={{ environmentId, projectId: null }} />
-      ))}
-      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {form.selected.length ? (
+      <Button
+        compact
+        tone="text"
+        label={`${preview ? "▾" : "▸"} ${form.skipMemory ? t.skip : t.memory}${count === null ? "" : " " + count}`}
+        onPress={() => setPreview(!preview)}
+      />
+      {preview ? (
+        <View layout={{ gap: 6 }}>
           <Button
             compact
-            tone="text"
-            label={labels.preview}
-            disabled={form.skipMemory === true}
-            onPress={() => setPreview(!preview)}
+            tone={form.skipMemory ? "primary" : "secondary"}
+            label={(form.skipMemory ? "✓ " : "") + labels.skip}
+            disabled={busy}
+            onPress={() => desk.update({ skipMemory: !form.skipMemory })}
           />
-        ) : null}
-        <Button
-          compact
-          tone={form.skipMemory ? "primary" : "secondary"}
-          label={(form.skipMemory ? "✓ " : "") + labels.skip}
-          disabled={busy}
-          onPress={() => desk.update({ skipMemory: !form.skipMemory })}
-        />
-      </View>
-      {preview && !form.skipMemory && form.selected.length ? <MemoryPreview /> : null}
+          {!form.skipMemory && chosen.length ? <MemoryPreview /> : null}
+          {hosts.map(({ host, environmentId }) => (
+            <MemoryPanel
+              key={environmentId}
+              host={host}
+              target={{ environmentId, projectId: null }}
+            />
+          ))}
+          {chosen.map(({ entry }) =>
+            entry?.canManageMemory ? (
+              <MemoryPanel
+                key={entry.key}
+                host={entry.project.title}
+                target={{ environmentId: entry.project.environmentId, projectId: entry.project.id }}
+              />
+            ) : null,
+          )}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -389,20 +317,34 @@ function ProcessPanel() {
   const m = useMessages();
   const theme = useTheme();
   const hosts = useAtomValue(desk.processes);
+  const [sort, setSort] = useState<ProcessSort>("cpu");
   const [all, setAll] = useState(false);
   return (
     <View layout={{ gap: 6 }}>
+      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {(["cpu", "ram"] as const).map((key) => (
+          <Button
+            compact
+            key={key}
+            tone={key === sort ? "primary" : "secondary"}
+            label={key.toUpperCase() + (key === sort ? " ↓" : "")}
+            onPress={() => setSort(key)}
+          />
+        ))}
+      </View>
       {hosts.map(({ host, environmentId, status, rows }) => (
         <View key={environmentId} layout={{ gap: 6 }}>
           <Text fontSize={13} color={theme.muted}>
             {host} · {processTitle(m)} {rows.length ? String(rows.length) : ""}
           </Text>
           {rows.length ? (
-            (all ? rows : rows.slice(0, 5)).map((row) => (
-              <Text key={row.key} fontSize={13} color={theme.muted}>
-                {row.name} · {row.usage}
-              </Text>
-            ))
+            sortedProcesses(rows, sort)
+              .slice(0, all ? undefined : 5)
+              .map((row) => (
+                <Text key={row.key} fontSize={13} color={theme.muted}>
+                  {row.name} · {row.usage}
+                </Text>
+              ))
           ) : (
             <Text fontSize={13} color={theme.muted}>
               {processMessage(status, m)}
@@ -421,53 +363,91 @@ function ProcessPanel() {
   );
 }
 
-function BatchHistory({ onOpen }: { onOpen: OpenThread }) {
+function TaskActivity({ onOpen, monitor }: { onOpen: OpenThread; monitor: boolean }) {
   const m = useMessages();
   const theme = useTheme();
-  const batches = useAtomValue(desk.batches);
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const [all, setAll] = useState(false);
-  if (!batches.length) return null;
+  const t = taskLabels(m);
+  const activity = useAtomValue(desk.activity);
+  const [filter, setFilter] = useState<ActivityFilter>(monitor ? "running" : "all");
+  const [expanded, setExpanded] = useState<string>();
+  const [limit, setLimit] = useState(10);
+  const rows = activity[filter];
   return (
-    <>
-      <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
-        {m(msg("Recent activity"))}
+    <View layout={{ gap: 6 }}>
+      <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
+        {t.activity}
       </Text>
-      {(all ? batches : batches.slice(0, 5)).map(({ group, members }) => (
-        <View key={group.id}>
+      <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {(["all", "running", "completed"] as const).map((key) => (
           <Button
-            fullWidth
+            key={key}
             compact
-            label={`${expanded === group.id ? "▾" : "▸"} ${group.name} (${members.length})`}
-            onPress={() => setExpanded(expanded === group.id ? null : group.id)}
+            tone={filter === key ? "primary" : "secondary"}
+            label={`${t[key]} ${activity[key].length}`}
+            onPress={() => {
+              setLimit(10);
+              setFilter(key);
+            }}
           />
-          {expanded === group.id
-            ? members.map(({ node, entry }) => (
-                <Pressable
+        ))}
+      </View>
+      {rows.slice(0, limit).map((task) => (
+        <View key={task.id} layout={{ gap: 6 }}>
+          <Pressable
+            layout={{ gap: 4, paddingTop: 8, paddingBottom: 8 }}
+            onPress={() => setExpanded(expanded === task.id ? undefined : task.id)}
+          >
+            <Text
+              fontSize={16}
+              fontWeight="medium"
+              color={theme.foreground}
+            >{`${expanded === task.id ? "▾" : "▸"} ${task.title}`}</Text>
+            <Text fontSize={13} color={theme.muted}>
+              {agentStatus(task.state, m)} ·{" "}
+              {task.members
+                .map(({ entry }) => (entry.project.isScratch ? entry.host : entry.project.title))
+                .join(" · ")}
+            </Text>
+          </Pressable>
+          {expanded === task.id
+            ? task.members.map(({ entry, node }) => (
+                <View
+                  layout={{ gap: 8, padding: 12 }}
+                  style={{ background: theme.subtleStrong, cornerRadius: 16 }}
                   key={node.key}
-                  layout={{ gap: 4, paddingTop: 8, paddingBottom: 8 }}
-                  onPress={() => onOpen(node.thread)}
                 >
-                  <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
-                    {entry.project.isScratch ? m(msg("Global agent")) : entry.project.title}
-                  </Text>
                   <Text fontSize={13} color={theme.muted}>
-                    {entry.host} · {agentStatus(entry.connected ? node.state : "offline", m)}
+                    {entry.project.title} · {entry.host}
                   </Text>
-                </Pressable>
+                  <AgentRow
+                    entry={entry}
+                    node={node}
+                    onOpen={onOpen}
+                    nested={node.thread.lineage.relationshipToParent === "subagent"}
+                  />
+                </View>
               ))
             : null}
         </View>
       ))}
-      {batches.length > 5 ? (
+      {!rows.length ? (
+        <Text fontSize={13} color={theme.muted}>
+          {filter === "running"
+            ? m(msg("No agents running"))
+            : activity.all.length
+              ? t.noMatches
+              : t.empty}
+        </Text>
+      ) : null}
+      {rows.length > limit ? (
         <Button
           compact
           tone="text"
-          label={all ? m(msg("Show less")) : m(msg("Show more"))}
-          onPress={() => setAll(!all)}
+          label={m(msg("Show more"))}
+          onPress={() => setLimit(limit + 20)}
         />
       ) : null}
-    </>
+    </View>
   );
 }
 
@@ -595,13 +575,14 @@ export function AgentWorkspace({ onOpen, onClose }: { onOpen: OpenThread; onClos
   const m = useMessages();
   const theme = useTheme();
   const [page, setPage] = useState<WorkspacePage>("global");
-  const { entries, global, attention, running } = useAtomValue(desk.groups);
+  const { entries, global, attention } = useAtomValue(desk.groups);
   const attentionCount = useAtomValue(desk.attentionCount);
   const hosts = useAtomValue(desk.monitoredHosts);
   const labels = workspaceLabels(m);
   const stopError = useAtomValue(desk.stopError);
   const overview = page === "global";
-  const tasks = page === "attention" ? attention : running;
+  const t = taskLabels(m);
+  const { count } = useAtomValue(desk.selection);
 
   const form = useAtomValue(desk.draft);
   const busy = useAtomValue(desk.busy);
@@ -646,6 +627,15 @@ export function AgentWorkspace({ onOpen, onClose }: { onOpen: OpenThread; onClos
       {overview ? (
         <View layout={{ gap: 6 }}>
           <View
+            layout={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}
+          >
+            <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
+              {t.create}
+            </Text>
+            <Button compact tone="text" label={labels.history} onPress={onClose} />
+          </View>
+          <ProjectPicker />
+          <View
             layout={{ padding: 12 }}
             style={{ background: theme.subtleStrong, cornerRadius: 12 }}
           >
@@ -674,14 +664,15 @@ export function AgentWorkspace({ onOpen, onClose }: { onOpen: OpenThread; onClos
               />
             ))}
           </View>
+          <MemoryControls />
           <Button
             fullWidth
             tone="primary"
             disabled={!canSend}
-            label={busy ? m(msg("Starting…")) : `${m(msg("Run"))} (${form.selected.length})`}
+            label={busy ? m(msg("Starting…")) : `${t.launch(form.mode === "coordinate", count)} ↑`}
             onPress={() => void desk.send()}
           />
-          <MemoryControls />
+
           {unavailable ? (
             <Text fontSize={14} color={theme.danger}>
               {m(
@@ -717,14 +708,33 @@ export function AgentWorkspace({ onOpen, onClose }: { onOpen: OpenThread; onClos
           })}
         </View>
       ) : null}
-      {overview ? (
-        <Button
-          compact
-          tone="text"
-          disabled={busy}
-          label={form.selected.length ? m(msg("Clear selection")) : m(msg("Select all"))}
-          onPress={desk.selectAll}
-        />
+      {overview && attentionCount > 0 ? (
+        <View
+          layout={{ gap: 8, padding: 12 }}
+          style={{ background: theme.subtleStrong, cornerRadius: 16 }}
+        >
+          <Button
+            compact
+            tone="text"
+            label={`${t.needs} ${attentionCount} →`}
+            onPress={() => setPage("attention")}
+          />
+          {attention.slice(0, 2).map(({ entry, node }) => (
+            <Pressable
+              key={node.key}
+              layout={{ gap: 4, paddingTop: 8, paddingBottom: 8 }}
+              onPress={() => onOpen(node.thread)}
+            >
+              <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
+                {node.thread.title}
+              </Text>
+              <Text fontSize={13} color={theme.muted}>
+                {entry.project.isScratch ? labels.global : entry.project.title} ·{" "}
+                {attentionReason(node, m)}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
       ) : null}
       {page === "projects" ? (
         <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
@@ -746,16 +756,9 @@ export function AgentWorkspace({ onOpen, onClose }: { onOpen: OpenThread; onClos
           />
         </View>
       ) : null}
-      {overview || page === "projects"
+      {page === "projects"
         ? [...global, ...entries].map((entry) => (
-            <AgentCard
-              key={entry.key}
-              overview={overview}
-              entry={entry}
-              selected={overview && form.selected.includes(entry.key)}
-              busy={busy}
-              onOpen={onOpen}
-            />
+            <AgentCard key={entry.key} entry={entry} onOpen={onOpen} />
           ))
         : null}
       {page === "automation" ? (
@@ -786,13 +789,12 @@ export function AgentWorkspace({ onOpen, onClose }: { onOpen: OpenThread; onClos
           />
         </View>
       ) : null}
-      {page === "monitor" || page === "attention" ? (
-        tasks.length ? (
-          tasks.map(({ entry, node }) => (
+      {page === "attention"
+        ? attention.map(({ entry, node }) => (
             <View key={node.key} layout={{ gap: 6 }}>
               <Text fontSize={13} color={theme.muted}>
                 {entry.project.isScratch ? labels.global : entry.project.title} ·{" "}
-                {page === "attention" ? attentionReason(node, m) : entry.host}
+                {attentionReason(node, m)}
               </Text>
               <AgentRow
                 node={node}
@@ -802,14 +804,11 @@ export function AgentWorkspace({ onOpen, onClose }: { onOpen: OpenThread; onClos
               />
             </View>
           ))
-        ) : page === "monitor" ? (
-          <Text fontSize={13} color={theme.muted}>
-            {m(msg("No agents running"))}
-          </Text>
-        ) : null
+        : null}
+      {overview || page === "monitor" ? (
+        <TaskActivity key={page} monitor={!overview} onOpen={onOpen} />
       ) : null}
       {page === "monitor" && hosts.size > 0 ? <ProcessPanel /> : null}
-      {page === "monitor" ? <BatchHistory onOpen={onOpen} /> : null}
     </ScrollPage>
   );
 }

@@ -803,7 +803,11 @@ it("project memories stay scoped, preview matching entries and skip a single lau
     return Effect.succeed({ threadId: launch.threadId, sequence: 1 });
   });
   await using app = await openApp("/");
-  await userEvent.click(app.getByRole("button", { name: "Project memory · render" }));
+  await userEvent.click(app.getByRole("button", { name: "Select projects" }));
+  await userEvent.click(page.getByRole("checkbox", { name: "Select render" }));
+  await userEvent.click(page.getByRole("button", { name: "Done 1" }));
+  await userEvent.click(app.getByRole("button", { name: /^Memory/ }));
+  await userEvent.click(page.getByRole("button", { name: "Project memory · render" }));
   const dialog = page.getByRole("dialog");
   await expect.element(dialog.getByText(rule.text)).toBeVisible();
   await userEvent.click(dialog.getByRole("button", { name: "Edit", exact: true }));
@@ -819,19 +823,26 @@ it("project memories stay scoped, preview matching entries and skip a single lau
     }),
   );
   await userEvent.keyboard("{Escape}");
-  await userEvent.click(page.getByRole("checkbox", { name: "Select render" }));
+  await expect
+    .element(dialog.getByRole("checkbox", { name: "Skip memory this turn" }))
+    .toBeVisible();
+  await userEvent.keyboard("{Escape}");
   const task = app.getByRole("textbox", { name: "Task", exact: true });
   await userEvent.fill(task, "重试");
-  await userEvent.click(app.getByRole("button", { name: "Preview memory" }));
-  await expect.element(app.getByText(rule.text, { exact: false })).toBeVisible();
-  await userEvent.click(app.getByRole("checkbox", { name: "Skip memory this turn" }));
-  await expect.element(app.getByText(rule.text, { exact: false })).not.toBeInTheDocument();
-  await userEvent.click(app.getByRole("button", { name: /^Run 1/ }));
+  await userEvent.click(app.getByRole("button", { name: "Memory 1" }));
+  await expect.element(dialog.getByText(rule.text, { exact: false })).toBeVisible();
+  await userEvent.click(dialog.getByRole("checkbox", { name: "Skip memory this turn" }));
+  await expect.element(dialog.getByText(rule.text, { exact: false })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(app.getByRole("button", { name: "Memory off" })).toBeVisible();
+  await userEvent.click(app.getByRole("button", { name: "Start 1 agent" }));
   await vi.waitFor(() => expect(launches[0]?.skipMemory).toBe(true));
+  await userEvent.click(app.getByRole("button", { name: /^Memory/ }));
   await expect
-    .element(app.getByRole("checkbox", { name: "Skip memory this turn" }))
+    .element(dialog.getByRole("checkbox", { name: "Skip memory this turn" }))
     .not.toBeChecked();
-  await userEvent.click(page.getByRole("checkbox", { name: "Select render" }));
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(app.getByRole("button", { name: "render", exact: true }).last());
 });
 
 it("project memories from ordinary chat messages", async () => {
@@ -933,8 +944,15 @@ it("the global agent retries only failed projects and coordinates the selection 
   });
   await using app = await openApp("/");
   await expect.element(app.getByRole("heading", { name: "Global agent" })).toBeVisible();
+  const picker = page.getByRole("button", { name: "Select projects" });
+  await userEvent.click(picker);
   await userEvent.click(page.getByRole("checkbox", { name: "Select render" }));
+  await userEvent.fill(page.getByRole("textbox", { name: "Search projects" }), "server");
+  await expect
+    .element(page.getByRole("checkbox", { name: "Select render" }))
+    .not.toBeInTheDocument();
   await userEvent.click(page.getByRole("checkbox", { name: "Select api-server" }));
+  await userEvent.click(page.getByRole("button", { name: "Done 2" }));
   await userEvent.fill(
     page.getByRole("textbox", { name: "Task", exact: true }),
     "Review how retries behave when a connection drops",
@@ -955,7 +973,7 @@ it("the global agent retries only failed projects and coordinates the selection 
   await expect
     .element(app.getByText("Review keyboard navigation", { exact: true }))
     .not.toBeInTheDocument();
-  await userEvent.click(page.getByRole("button", { name: /Rework the checkout flow/ }).last());
+  await userEvent.click(sidebar.getByRole("button", { name: /Rework the checkout flow/ }));
   await expect.element(page.getByTestId("composer-editor")).toBeVisible();
   await userEvent.keyboard("{Control>}{Shift>}{BracketRight}{/Shift}{/Control}");
   await vi.waitFor(() => expect(app.router.state.location.pathname).toMatch(/-performance$/));
@@ -963,14 +981,16 @@ it("the global agent retries only failed projects and coordinates the selection 
   await expect
     .element(page.getByRole("textbox", { name: "Task", exact: true }))
     .toHaveValue("Review how retries behave when a connection drops");
-  await userEvent.click(page.getByRole("button", { name: "Run 2", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: "Start 2 agents", exact: true }));
   await expect.element(page.getByText(/render · Started/)).toBeVisible();
   expect(new Set(launches.map((item) => item.projectId))).toEqual(new Set([PROJECT_ID, api]));
   expect(new Set(launches.map((item) => item.threadId)).size).toBe(2);
   expect(launches.every((item) => item.workspaceStrategy.type === "worktree")).toBe(true);
+  await userEvent.click(picker);
   await expect.element(page.getByRole("checkbox", { name: "Select render" })).not.toBeChecked();
   await expect.element(page.getByRole("checkbox", { name: "Select api-server" })).toBeChecked();
-  await userEvent.click(page.getByRole("button", { name: "Run 1", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: "Done 1" }));
+  await userEvent.click(page.getByRole("button", { name: "Start 1 agent" }));
   await expect.element(page.getByText(/api-server · Started/)).toBeVisible();
   expect(launches[2]?.projectId).toBe(api);
   expect(launches[2]).toEqual(launches.slice(0, 2).find((request) => request.projectId === api));
@@ -984,13 +1004,16 @@ it("the global agent retries only failed projects and coordinates the selection 
         String(launches.find((request) => request.projectId === PROJECT_ID)?.threadId),
       ),
     );
+  await userEvent.click(picker);
   await userEvent.click(page.getByRole("checkbox", { name: "Select render" }));
-  await userEvent.click(page.getByText("Coordinate", { exact: true }));
+  await userEvent.click(page.getByRole("button", { name: "Done 2" }));
+  await userEvent.click(page.getByRole("button", { name: "Parallel", exact: true }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Coordinate" }));
   await userEvent.fill(
     page.getByRole("textbox", { name: "Task", exact: true }),
     "Plan the migration",
   );
-  await userEvent.click(page.getByRole("button", { name: "Run 2", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: "Start 1 coordinator", exact: true }));
   await expect.element(page.getByText(/render, api-server · Started/)).toBeVisible();
   expect(launches).toHaveLength(4);
   expect(launches[3]).toMatchObject({ projectId: scratch, runtimeMode: "approval-required" });
@@ -1003,6 +1026,10 @@ it("the global agent retries only failed projects and coordinates the selection 
     await expect.element(page.getByRole("heading", { name: dest, exact: true })).toBeVisible();
     if (dest === "Run monitor") {
       const monitor = app.getByRole("region", { name: dest });
+      await expect.element(monitor.getByRole("button", { name: "Completed 1" })).toBeVisible();
+      await userEvent.click(monitor.getByRole("button", { name: "Running 0" }));
+      await expect.element(monitor.getByText("No agents running")).toBeVisible();
+      await userEvent.click(monitor.getByRole("button", { name: "All 1" }));
       await userEvent.click(monitor.getByText("render · api-server", { exact: true }));
       await expect
         .element(monitor.getByRole("link", { name: /render Rework the checkout flow/ }))

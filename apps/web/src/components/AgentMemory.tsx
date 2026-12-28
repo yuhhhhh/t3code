@@ -1,8 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useMessages } from "gt-react";
 import { useState } from "react";
-import { BookOpenIcon, PencilIcon, Trash2Icon, XIcon } from "lucide-react";
-import { memoryLabels, type MemoryTarget } from "@t3tools/client-runtime/state/agent-workspace";
+import { BookOpenIcon, PencilIcon, Trash2Icon } from "lucide-react";
+import {
+  taskLabels,
+  memoryLabels,
+  type MemoryTarget,
+} from "@t3tools/client-runtime/state/agent-workspace";
 import { Link } from "@tanstack/react-router";
 import { buildThreadRouteParams } from "../threadRoutes";
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
@@ -204,7 +208,9 @@ export function MemoryButton({
   target,
   title,
   message,
+  showTitle = false,
 }: {
+  showTitle?: boolean;
   target: MemoryTarget;
   title: string;
   message?: string;
@@ -222,7 +228,7 @@ export function MemoryButton({
             <Button
               variant="ghost-muted"
               type="button"
-              size={global ? "xs" : "icon-xs"}
+              size={global || showTitle ? "xs" : "icon-xs"}
               aria-label={`${label} · ${title}`}
               onMouseDown={(event) => {
                 if (message !== undefined) event.preventDefault();
@@ -234,7 +240,7 @@ export function MemoryButton({
               }}
             >
               <BookOpenIcon className="size-3.5" />
-              {global ? (
+              {global || showTitle ? (
                 <>
                   {" "}
                   {label} · <bdi className="truncate">{title}</bdi>
@@ -326,44 +332,72 @@ function MemoryPreview() {
 }
 
 export function MemoryControls() {
-  const labels = memoryLabels(useMessages());
+  const m = useMessages();
+  const labels = memoryLabels(m);
+  const t = taskLabels(m);
   const hosts = useAtomValue(desk.memoryHosts);
+  const { chosen } = useAtomValue(desk.selection);
+  const count = useAtomValue(desk.memoryCount);
   const form = useAtomValue(desk.draft);
   const busy = useAtomValue(desk.busy);
-  const [preview, setPreview] = useState(false);
+  const [open, setOpen] = useState(false);
   if (!hosts.length) return null;
   return (
     <>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        {hosts.map(({ host, environmentId }) => (
-          <MemoryButton
-            key={environmentId}
-            title={host}
-            target={{ environmentId, projectId: null }}
-          />
-        ))}
-        {form.selected.length ? (
-          <Button
-            size="xs"
-            variant="ghost-muted"
-            aria-expanded={preview}
-            disabled={form.skipMemory}
-            onClick={() => setPreview(!preview)}
-          >
-            {labels.preview}
-            {preview ? <XIcon /> : null}
-          </Button>
+      <Button
+        size="task-control"
+        variant="ghost-muted"
+        aria-description={labels.preview}
+        onClick={() => setOpen(true)}
+      >
+        <BookOpenIcon />
+        {form.skipMemory ? t.skip : t.memory}
+        {count !== null ? (
+          <span className="rounded bg-primary/10 px-1.5 text-xs font-medium text-primary">
+            {count}
+          </span>
         ) : null}
-        <label className="ms-auto flex items-center gap-2 text-xs text-muted-foreground">
-          <Checkbox
-            checked={!!form.skipMemory}
-            disabled={busy}
-            onCheckedChange={(skipMemory) => desk.update({ skipMemory })}
-          />
-          {labels.skip}
-        </label>
-      </div>
-      {preview && !form.skipMemory && form.selected.length ? <MemoryPreview /> : null}
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogPopup>
+          <DialogHeader>
+            <DialogTitle>{labels.preview}</DialogTitle>
+          </DialogHeader>
+          <DialogPanel>
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={!!form.skipMemory}
+                disabled={busy}
+                onCheckedChange={(skipMemory) => desk.update({ skipMemory })}
+              />
+              {labels.skip}
+            </label>
+            {!form.skipMemory && chosen.length ? <MemoryPreview /> : null}
+            <div className="mt-4 flex flex-wrap items-center gap-2 border-t pt-3">
+              {hosts.map(({ host, environmentId }) => (
+                <MemoryButton
+                  key={environmentId}
+                  title={host}
+                  target={{ environmentId, projectId: null }}
+                />
+              ))}
+              {chosen.map(({ entry }) =>
+                entry?.canManageMemory ? (
+                  <MemoryButton
+                    key={entry.key}
+                    showTitle
+                    title={entry.project.title}
+                    target={{
+                      environmentId: entry.project.environmentId,
+                      projectId: entry.project.id,
+                    }}
+                  />
+                ) : null,
+              )}
+            </div>
+          </DialogPanel>
+        </DialogPopup>
+      </Dialog>
     </>
   );
 }

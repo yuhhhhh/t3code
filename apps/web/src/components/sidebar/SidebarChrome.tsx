@@ -174,12 +174,15 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
 
 function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   return (
-    <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
-      <T3Wordmark aria-hidden className="h-[1em] w-auto shrink-0" />
+    <span className="inline-flex min-w-0 items-center gap-2 text-lg font-semibold tracking-tight">
+      <T3Wordmark
+        aria-hidden
+        className="size-7 shrink-0 rounded-lg bg-primary p-0.5 text-primary-foreground"
+      />
       <span
         className={cn(
           "truncate [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
-          onBackdrop ? "text-white/70" : "text-muted-foreground",
+          onBackdrop ? "text-white" : "text-foreground",
         )}
       >
         {APP_BASE_NAME}

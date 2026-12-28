@@ -72,7 +72,8 @@ export interface AgentNode {
 const agentProjectKey = (project: EnvironmentProject) =>
   scopedProjectKey(scopeProjectRef(project.environmentId, project.id));
 
-export function agentStatus(state: AgentState, m: M) {
+export function agentStatus(state: TaskState, m: M) {
+  if (state === "completed") return m(msg("Completed"));
   switch (state) {
     case "running":
       return m(msg("Running"));
@@ -367,23 +368,20 @@ export function matchesAgent(node: AgentNode, query: string): boolean {
 function agentGroups(projects: readonly AgentProject[]) {
   const entries = projects.filter((p) => !p.project.isScratch);
   const global = projects.filter((p) => p.project.isScratch);
-  const running: { entry: AgentProject; node: AgentNode }[] = [];
-  const attention: typeof running = [];
-  const history: typeof running = [];
+  const attention: { entry: AgentProject; node: AgentNode }[] = [];
+
   for (const entry of projects) {
     const visit = (node: AgentNode) => {
       if (entry.connected && (node.state === "attention" || node.state === "failed"))
         attention.push({ entry, node });
-      if (entry.connected && node.state === "running") running.push({ entry, node });
       for (const child of node.children) visit(child);
     };
     for (const node of entry.agents) {
       visit(node);
-      if (!agentBranchActive(node)) history.push({ entry, node });
     }
   }
-  history.sort((a, b) => b.node.thread.updatedAt.localeCompare(a.node.thread.updatedAt));
-  return { entries, global, running, attention, history };
+  attention.sort((a, b) => b.node.thread.updatedAt.localeCompare(a.node.thread.updatedAt));
+  return { entries, global, attention };
 }
 
 // Thread IDs survive restarts on every server version. A multi-project submission
@@ -395,33 +393,114 @@ function workspaceThreadId(coordinator: boolean, batchId: string | undefined, uu
   return ThreadId.make(`${prefix}${batchId ? `batch-${batchId}-` : ""}${uuid()}`);
 }
 
-export interface AgentBatch {
-  readonly group: { readonly id: string; readonly name: string };
+export type TaskState = AgentState | "completed";
+export type ActivityFilter = "all" | "running" | "completed";
+
+export interface WorkspaceTask {
+  readonly id: string;
+  readonly title: string;
   readonly members: { entry: AgentProject; node: AgentNode }[];
   updatedAt: string;
+  state: TaskState;
+  running: boolean;
 }
 
-// The shell stream provides the title and current state even on another device.
-function workspaceBatches(projects: readonly AgentProject[]) {
-  const byId = new Map<string, AgentBatch>();
+// A task may have a failed member and another one that is still running. Keep both
+// signals. An idle, cancelled or offline thread is not evidence of completion.
+const taskPriority = { attention: 0, failed: 1, running: 2, offline: 3, idle: 4, completed: 5 };
+export function threadTaskState(
+  thread: EnvironmentThreadShell,
+  state = agentState(thread),
+): TaskState {
+  if (thread.connectionPhase !== undefined && thread.connectionPhase !== "connected")
+    return "offline";
+  return state === "idle" && thread.latestRun?.status === "completed" ? "completed" : state;
+}
+export function taskMemberState(entry: AgentProject, node: AgentNode): TaskState {
+  return entry.connected ? threadTaskState(node.thread, node.state) : "offline";
+}
+
+function workspaceTasks(projects: readonly AgentProject[]) {
+  const byId = new Map<string, WorkspaceTask>();
   for (const entry of projects) {
     for (const node of entry.agents) {
       const { id, updatedAt, title } = node.thread;
-      const batchId = batchPattern.exec(id)?.[1];
-      if (!batchId) continue;
-      const batch: AgentBatch = byId.get(batchId) ?? {
-        group: { id: batchId, name: title },
+      // Only the shared launch ID groups work. Identical names can belong to unrelated machines.
+      const batch = batchPattern.exec(id)?.[1];
+      const key = batch ? `batch:${batch}` : `thread:${node.key}`;
+      const task: WorkspaceTask = byId.get(key) ?? {
+        id: key,
+        title,
         updatedAt,
+        state: "completed",
+        running: false,
         members: [],
       };
-      if (updatedAt > batch.updatedAt) batch.updatedAt = updatedAt;
-      batch.members.push({ entry, node });
-      byId.set(batchId, batch);
+      task.members.push({ entry, node });
+      const visit = (member: AgentNode) => {
+        const state = taskMemberState(entry, member);
+        if (taskPriority[state] < taskPriority[task.state]) task.state = state;
+        if (state === "running") task.running = true;
+        if (member.thread.updatedAt > task.updatedAt) task.updatedAt = member.thread.updatedAt;
+        for (const child of member.children) visit(child);
+      };
+      visit(node);
+      byId.set(key, task);
     }
   }
-  return [...byId.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const all = [...byId.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return {
+    all,
+    running: all.filter((task) => task.running),
+    completed: all.filter((task) => task.state === "completed"),
+  };
 }
 
+export function taskLabels(m: M) {
+  return {
+    create: m(msg("New task")),
+    pick: m(msg("Select projects")),
+    activity: m(msg("Task activity")),
+    all: m(msg("All")),
+    running: m(msg("Running")),
+    completed: m(msg("Completed")),
+    empty: m(msg("No tasks yet")),
+    parallel: m(msg("Parallel")),
+    coordinate: m(msg("Coordinate")),
+    memory: m(msg({ context: "Memories used by the agent for this task" })`Memory`),
+    skip: m(msg("Memory off")),
+    review: m(msg("Review")),
+    needs: m(msg({ context: "Pending human decisions on the home page" })`Needs you`),
+    launch: (coordinate: boolean, count: number) => {
+      if (!count) return coordinate ? m(msg("Start coordinators")) : m(msg("Start agents"));
+      if (coordinate)
+        return count === 1
+          ? m(msg("Start 1 coordinator"))
+          : m(msg`Start ${{ count }} coordinators`);
+      return count === 1 ? m(msg("Start 1 agent")) : m(msg`Start ${{ count }} agents`);
+    },
+    noMatches: m(msg("No matching tasks")),
+    search: m(msg("Search projects")),
+    agents: (count: number) => m(msg`${{ count }} agents`),
+    projects: m(msg("Projects")),
+  };
+}
+
+export type ProcessSort = "cpu" | "ram";
+export function sortedProcesses<T extends { cpu: number; ram: number }>(
+  rows: readonly T[],
+  sort: ProcessSort,
+) {
+  return sort === "cpu" ? rows : [...rows].sort((a, b) => b.ram - a.ram || b.cpu - a.cpu);
+}
+export function matchingProjects(entries: readonly AgentProject[], query: string) {
+  const search = query.trim().toLowerCase();
+  return search
+    ? entries.filter(({ host, project }) =>
+        `${project.title} ${host}`.toLowerCase().includes(search),
+      )
+    : entries;
+}
 export function processTitle(m: M) {
   return m(msg("Processes"));
 }
@@ -503,7 +582,7 @@ export function createAgentWorkspace(input: {
       environmentId: target.environmentId,
       input: { projectId: target.projectId },
     });
-  // Mount only while the user is previewing. Coordination uses the host's scratch project.
+  // The composer badge and the preview share the same selection and memory subscriptions.
   const memoryPreview = Atom.make((get) => {
     const form = get(draft);
     const seen = new Set<EnvironmentId>();
@@ -681,6 +760,9 @@ export function createAgentWorkspace(input: {
         .map((p) => ({
           key: `${p.identity.pid}:${p.identity.startTimeMs}`,
           name: p.name || p.category,
+          pid: p.identity.pid,
+          cpu: p.cpuPercent,
+          ram: p.residentBytes,
           usage: `PID ${p.identity.pid}   ·   CPU ${p.cpuPercent.toFixed(1)}%   ·   ${Math.round(p.residentBytes / 1048576)} MiB`,
         }));
       return { ...root, status: result._tag, rows };
@@ -700,7 +782,32 @@ export function createAgentWorkspace(input: {
   const attentionCount = Atom.make(
     (get) => get(groups).attention.length + get(automation.pendingCount),
   );
-  const batches = Atom.make((get) => workspaceBatches(get(projects)));
+  const activity = Atom.make((get) => workspaceTasks(get(projects)));
+  const selection = Atom.make((get) => {
+    const form = get(draft);
+    const entries = get(groups).entries;
+    const byKey = new Map(entries.map((entry) => [entry.key, entry]));
+    const chosen = form.selected.map((key) => ({ key, entry: byKey.get(key) }));
+    const hosts = new Set(
+      chosen.flatMap(({ entry }) => (entry ? [entry.project.environmentId] : [])),
+    );
+    return {
+      chosen,
+      showHost: new Set(entries.map((t) => t.project.environmentId)).size > 1,
+      count: form.mode === "coordinate" ? hosts.size : chosen.length,
+    };
+  });
+  const memoryCount = Atom.make((get) => {
+    if (get(draft).skipMemory) return null;
+    const preview = get(memoryPreview);
+    if (
+      !preview.length ||
+      get(selection).chosen.some(({ entry }) => !entry?.canManageMemory) ||
+      preview.some((row) => row.status !== "ready")
+    )
+      return null;
+    return preview.reduce((sum, row) => sum + row.matches.length, 0);
+  });
   // A retry without editing the form continues the last submission. Keep the original
   // command, thread and message IDs if a transport failure hid the server's receipt.
   let batchId: string | undefined;
@@ -885,7 +992,9 @@ export function createAgentWorkspace(input: {
   return {
     projects,
     groups,
-    batches,
+    activity,
+    selection,
+    memoryCount,
     automation,
     attentionCount,
     memoryHosts,

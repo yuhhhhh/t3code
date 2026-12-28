@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import {
   agentStatus,
+  threadTaskState,
   agentBranchActive,
   matchesAgent,
   workspaceLabels,
@@ -83,7 +84,7 @@ function AgentBranch({
   const m = useMessages();
   const [folded, setFolded] = useState(false);
   const selected = active === node.key;
-  const state = connected ? node.state : "offline";
+  const state = connected ? threadTaskState(node.thread, node.state) : "offline";
   const expanded = !folded || Boolean(query);
   const thread = node.thread;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
@@ -153,12 +154,14 @@ function AgentBranch({
               className={cn(
                 "size-1.5 shrink-0 rounded-full",
                 state === "running"
-                  ? "bg-success"
-                  : state === "attention"
-                    ? "bg-warning"
-                    : state === "failed"
-                      ? "bg-destructive"
-                      : "bg-muted-foreground/30",
+                  ? "bg-primary"
+                  : state === "completed"
+                    ? "bg-success"
+                    : state === "attention"
+                      ? "bg-warning"
+                      : state === "failed"
+                        ? "bg-destructive"
+                        : "bg-muted-foreground/30",
               )}
             />
             <span className="sr-only">{agentStatus(state, m)}</span>
@@ -324,6 +327,7 @@ export function AgentSidebar({ routeReveal }: { routeReveal: SidebarRouteReveal 
     return (
       <SidebarMenuButton
         key={key}
+        variant="workspace"
         isActive={key === section}
         aria-current={key === section ? "page" : undefined}
         onClick={() => {

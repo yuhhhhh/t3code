@@ -1,4 +1,7 @@
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { AgentStatus } from "../AgentStatus";
+import { MemoryButton } from "../AgentMemory";
+import { type TaskState } from "@t3tools/client-runtime/state/agent-workspace";
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { contextMenuSourceOf } from "~/contextMenuSource";
@@ -58,6 +61,7 @@ interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
+  taskState?: TaskState | undefined;
   activeThreadLinkOrigin?: string | null | undefined;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
@@ -90,6 +94,7 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadTitle,
+  taskState,
   activeThreadLinkOrigin,
   isServerThread,
   activeProject,
@@ -106,6 +111,7 @@ export const ChatHeader = memo(function ChatHeader({
   const gt = useGT();
   const m = useMessages();
   const projects = useProjects();
+  const memoryAccess = useEnvironmentScope(activeThreadEnvironmentId, AuthSettingsWriteScope);
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const iconFallbacks = useProjectIconFallbacks(activeProject, projectGroupingSettings);
   const activeProjectName = activeProject
@@ -302,6 +308,9 @@ export const ChatHeader = memo(function ChatHeader({
       closeRename();
     }
   };
+  // A project and its thread each get a line on narrow panels. Keep a parent
+  // link in the measured breadcrumb when a subagent is open.
+  const stackProject = activeProject !== null && originTitle === null;
   const projectLabel = activeProject ? (
     <>
       <ProjectFavicon
@@ -321,18 +330,24 @@ export const ChatHeader = memo(function ChatHeader({
     <div
       ref={breadcrumbContainerRef}
       className={cn(
-        "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
+        "@container/chat-header flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
         rightPanelOpen ? "pr-10" : "pr-24",
       )}
       onContextMenu={handleHeaderContextMenu}
     >
       <WorkspaceBreadcrumb
         ariaLabel={gt`Thread breadcrumb`}
-        className="flex-1 overflow-clip [overflow-clip-margin:2px]"
+        className={cn(
+          "flex-1 overflow-clip [overflow-clip-margin:2px]",
+          stackProject &&
+            "@max-sm/chat-header:[&>ol]:flex-col @max-sm/chat-header:[&>ol]:items-start @max-sm/chat-header:[&>ol]:gap-0 @max-sm/chat-header:[&>ol>li]:max-w-full @max-sm/chat-header:[&>ol>li]:flex-none",
+        )}
       >
         {activeProject ? (
           <>
-            <WorkspaceBreadcrumbItem className="shrink">
+            <WorkspaceBreadcrumbItem
+              className={cn("max-w-[36%] shrink", stackProject && "@max-sm/chat-header:text-xs")}
+            >
               {onNewThreadInProject === undefined ? (
                 <SharedTooltipTrigger
                   render={
@@ -349,7 +364,11 @@ export const ChatHeader = memo(function ChatHeader({
                       type="button"
                       aria-label={gt`New thread in ${{ project: activeProjectName }}`}
                       onClick={onNewThreadInProject}
-                      className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      className={cn(
+                        "inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md bg-primary/7 px-2 py-1 text-primary transition-colors hover:bg-primary/12 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        stackProject &&
+                          "@max-sm/chat-header:bg-transparent @max-sm/chat-header:p-0",
+                      )}
                       data-abandons-rename
                     />
                   }
@@ -365,7 +384,9 @@ export const ChatHeader = memo(function ChatHeader({
                 </SharedTooltipTrigger>
               )}
             </WorkspaceBreadcrumbItem>
-            <WorkspaceBreadcrumbSeparator>
+            <WorkspaceBreadcrumbSeparator
+              className={cn(stackProject && "@max-sm/chat-header:hidden")}
+            >
               <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
             </WorkspaceBreadcrumbSeparator>
           </>
@@ -443,7 +464,7 @@ export const ChatHeader = memo(function ChatHeader({
               }
               label={<div dir={textDirection(activeThreadTitle)}>{activeThreadTitle}</div>}
             >
-              <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
+              <h2 className="min-w-0 font-semibold" dir={textDirection(activeThreadTitle)}>
                 <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
               </h2>
               <ChevronDownIcon
@@ -485,6 +506,20 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {taskState ? (
+        <div className="hidden @min-[12rem]/chat-header:block">
+          <AgentStatus state={taskState} />
+        </div>
+      ) : null}
+      {activeProject && !activeProject.isScratch && memoryAccess ? (
+        <div className="hidden @min-[10rem]/chat-header:block">
+          <MemoryButton
+            key={activeProject.environmentId + activeProject.id}
+            title={activeProject.title}
+            target={{ environmentId: activeProject.environmentId, projectId: activeProject.id }}
+          />
+        </div>
+      ) : null}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );

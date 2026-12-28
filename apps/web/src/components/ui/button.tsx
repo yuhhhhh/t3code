@@ -22,6 +22,10 @@ const buttonVariants = cva(
         default: "h-9 px-[calc(--spacing(3)-1px)] sm:h-8",
         icon: "size-9 sm:size-8",
         "icon-lg": "size-10 sm:size-9",
+        "task-control":
+          "h-9 gap-1 px-1 text-xs @xl:gap-1.5 @xl:px-1.5 @xl:text-sm [&_svg:not([class*='size-'])]:size-3.5 @xl:[&_svg:not([class*='size-'])]:size-4",
+        "task-launch":
+          "h-9 gap-1.5 px-2.5 text-xs @xl:h-10 @xl:gap-3 @xl:px-4 @xl:text-sm [&_svg:not([class*='size-'])]:size-3.5 @xl:[&_svg:not([class*='size-'])]:size-4",
         "icon-micro":
           "size-5 rounded-sm p-0 before:rounded-[calc(var(--radius-sm)-1px)] [&_svg:not([class*='size-'])]:size-3",
         "icon-tiny": "size-4 p-0 [&_svg:not([class*='size-'])]:size-3",

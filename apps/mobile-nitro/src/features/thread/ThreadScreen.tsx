@@ -1,3 +1,9 @@
+import { openProjectMemory } from "../home/ProjectMemory.tsx";
+import {
+  agentStatus,
+  threadTaskState,
+  memoryLabels,
+} from "@t3tools/client-runtime/state/agent-workspace";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { cutOffRun } from "@t3tools/client-runtime/state/thread-history-merge";
 import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
@@ -64,7 +70,7 @@ import {
   threadFeedRunIsUnsettled,
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { AuthSettingsWriteScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
@@ -776,7 +782,22 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   }
   const showBackgroundWork = useCallback(() => setAccessory("background"), []);
   const hideAccessory = useCallback(() => setAccessory(null), []);
+  const canManageMemory = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const activityMenuItems = [
+    ...(canManageMemory && project && !project.isScratch
+      ? [
+          {
+            id: "project-memory",
+            title: memoryLabels(m).project,
+            icon: "book",
+            onPress: () =>
+              openProjectMemory(
+                { environmentId, projectId: project.id },
+                `${memoryLabels(m).project} · ${project.title}`,
+              ),
+          },
+        ]
+      : []),
     ...(canShowSideChats
       ? [
           {
@@ -1246,9 +1267,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     gitMenu.busy ??
     (syncingMessages
       ? m(msg("Syncing messages…"))
-      : environmentLabel !== undefined
-        ? `${projectTitle} · ${environmentLabel}`
-        : projectTitle);
+      : [projectTitle, shell ? agentStatus(threadTaskState(shell), m) : null, environmentLabel]
+          .filter(Boolean)
+          .join(" · "));
   const header =
     titleMenu && Platform.OS === "ios" && !posture.startsWith("duo")
       ? iosThreadMenuTitle(
