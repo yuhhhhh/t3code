@@ -61,6 +61,84 @@ it.layer(ProjectStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemor
   "Agent memory",
   (it) => {
     it.effect(
+      "keeps project roles independent from chats and pins the actual speaker at dispatch",
+      () =>
+        Effect.gen(function* () {
+          const a = yield* create("agents-1"),
+            b = yield* create("agents-2");
+          const { agents } = yield* ProjectStore.ProjectStoreV2;
+          const initial = Option.getOrThrow(
+            yield* agents.subscribe({ projectId: a.projectId }).pipe(Stream.runHead),
+          );
+          assert.deepEqual(
+            initial.profiles.map((p) => p.id),
+            ["main"],
+          );
+          const profile = {
+            type: "save",
+            id: "audit",
+            projectId: a.projectId,
+            name: "支付核对",
+            instructions: "核对退款",
+            enabled: true,
+            expectedRevision: 0,
+          } as const;
+          assert.equal(yield* agents.change(profile), "saved");
+          assert.equal(yield* agents.change(profile), "conflict");
+          assert.equal(yield* agents.change({ ...profile, id: "other" }), "invalid");
+          const speaker = yield* agents.resolve(a.projectId, a.threadId, "@支付核对 请检查");
+          assert.equal(speaker?.id, "audit");
+          assert.equal((yield* agents.resolve(a.projectId, a.threadId, "继续"))?.id, "main");
+          assert.equal(
+            yield* agents.change({
+              type: "bind",
+              projectId: a.projectId,
+              threadId: a.threadId,
+              id: "audit",
+            }),
+            "saved",
+          );
+          assert.equal((yield* agents.resolve(a.projectId, a.threadId, "继续"))?.id, "audit");
+          assert.equal(
+            (yield* agents.resolve(a.projectId, ThreadId.make("other"), "继续"))?.id,
+            "main",
+          );
+          assert.equal((yield* agents.resolve(b.projectId, a.threadId, "继续"))?.id, "main");
+          assert.isNull(yield* agents.resolve(b.projectId, a.threadId, "@[支付核对] 继续"));
+          assert.equal(
+            yield* agents.change({ ...profile, expectedRevision: 1, instructions: "检查支付" }),
+            "saved",
+          );
+          assert.equal(
+            yield* agents.instructions(a.projectId, speaker!),
+            "Project agent: 支付核对\n核对退款",
+          );
+          assert.isNull(yield* agents.instructions(b.projectId, speaker!));
+          assert.equal(
+            yield* agents.change({ ...profile, expectedRevision: 2, enabled: false }),
+            "saved",
+          );
+          assert.isNull(yield* agents.resolve(a.projectId, a.threadId, "继续"));
+          assert.isNull(yield* agents.instructions(a.projectId, speaker!));
+          assert.equal(
+            yield* agents.change({ ...profile, id: "main", expectedRevision: 1, enabled: false }),
+            "invalid",
+          );
+          assert.equal(yield* agents.change({ ...profile, expectedRevision: 3 }), "saved");
+          assert.equal((yield* agents.resolve(a.projectId, a.threadId, "继续"))?.revision, 4);
+          // Reopening a project preserves roles. Recreating a deleted one starts clean.
+          yield* create("agents-1");
+          assert.equal((yield* agents.resolve(a.projectId, a.threadId, "继续"))?.id, "audit");
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE projection_projects SET deleted_at='2026-04-01T00:00:00.000Z'
+            WHERE project_id=${a.projectId}`;
+          assert.isNull(yield* agents.resolve(a.projectId, a.threadId, "继续"));
+          yield* create("agents-1");
+          assert.equal((yield* agents.resolve(a.projectId, a.threadId, "继续"))?.id, "main");
+          assert.isNull(yield* agents.resolve(a.projectId, a.threadId, "@[支付核对] 继续"));
+        }),
+    );
+    it.effect(
       "scopes by project, matches Chinese keywords, pins revisions and rejects stale edits",
       () =>
         Effect.gen(function* () {

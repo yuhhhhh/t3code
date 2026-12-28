@@ -37,7 +37,12 @@ import {
   useQuestionAttachmentPreparation,
 } from "../../questionAttachments";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
-import { AuthOrchestrationOperateScope, AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import { ChatAgentPicker } from "../ProjectAgents";
+import {
+  AuthOrchestrationOperateScope,
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+} from "@t3tools/contracts/auth";
 import type {
   EnvironmentId,
   ProjectId,
@@ -585,6 +590,7 @@ export interface ChatComposerProps {
   activeThreadModelSelection: ModelSelection | null | undefined;
   reportedModelSelection?: ModelSelection | null;
   activeProjectId: ProjectId | null;
+  showProjectAgents?: boolean;
   projectName?: string | undefined;
 
   compactThreadUnavailable: boolean;
@@ -1330,6 +1336,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ? providerInstanceEntries.find((entry) => hasProviderSetup(entry.snapshot))?.instanceId
         : undefined))
     : undefined;
+  const canManageAgents = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   // One object per open, so a late close from an earlier wizard cannot clear a newer one.
   const [addProviderRequest, setAddProviderRequest] = useState<{
@@ -5183,6 +5190,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               composerProviderState.composerSurfaceClassName,
             )}
           >
+            {canManageAgents &&
+            props.showProjectAgents &&
+            activeProjectId &&
+            activeThreadId &&
+            !activePendingUserInput &&
+            !showCollapsedMobilePromptRow ? (
+              <ChatAgentPicker
+                key={activeThreadId}
+                target={{ environmentId, projectId: activeProjectId, threadId: activeThreadId }}
+                prompt={prompt}
+                replace={(length, value) =>
+                  applyPromptReplacement(0, length, value, { focusEditorAfterReplace: true })
+                }
+              />
+            ) : null}
             {showCollapsedMobilePromptRow ? (
               <div className="flex items-center justify-between gap-2 px-3 py-2">
                 <button

@@ -543,6 +543,10 @@ import {
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
 import {
+  AgentScope,
+  AgentChange,
+  AgentDirectory,
+  AgentChangeResult,
   MemoryChange,
   MemoryResult,
   MemoryScope,
@@ -560,6 +564,8 @@ export const WS_METHODS = {
   projectsSearchEntries: "projects.searchEntries",
   projectsWriteFile: "projects.writeFile",
   projectsMutate: "projects.mutate",
+  projectsAgents: "projects.agents",
+  projectsChangeAgent: "projects.changeAgent",
   projectsMemory: "projects.memory",
   projectsChangeMemory: "projects.changeMemory",
   projectsEnsureScratch: "projects.ensureScratch",
@@ -1894,6 +1900,18 @@ const WsProjectsMutateRpc = Rpc.make(WS_METHODS.projectsMutate, {
   error: Schema.Union([ProjectMutationError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectsAgentsRpc = Rpc.make(WS_METHODS.projectsAgents, {
+  payload: AgentScope,
+  success: AgentDirectory,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+const WsProjectsChangeAgentRpc = Rpc.make(WS_METHODS.projectsChangeAgent, {
+  payload: AgentChange,
+  success: AgentChangeResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsProjectsMemoryRpc = Rpc.make(WS_METHODS.projectsMemory, {
   payload: MemoryScope,
   success: MemorySnapshot,
@@ -3009,6 +3027,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsReadFileRpc,
   WsProjectsSearchContentsRpc,
   WsProjectsSearchEntriesRpc,
+  WsProjectsAgentsRpc,
+  WsProjectsChangeAgentRpc,
   WsProjectsMemoryRpc,
   WsProjectsChangeMemoryRpc,
   WsProjectsEnsureScratchRpc,

@@ -19,6 +19,67 @@ import {
   type UnknownUnionMember,
 } from "./baseSchemas.ts";
 
+export const MAIN_AGENT_ID = "main";
+const AgentId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(80),
+  Schema.isPattern(/^[a-zA-Z0-9_-]+$/),
+);
+export const ProjectAgentRef = Schema.Struct({
+  id: AgentId,
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(48), Schema.isPattern(/^[^@[\]\r\n]+$/)),
+  revision: PositiveInt,
+  projectId: ProjectId,
+});
+export type ProjectAgentRef = typeof ProjectAgentRef.Type;
+export const AgentProfile = Schema.Struct({
+  ...ProjectAgentRef.fields,
+  instructions: TrimmedString.check(Schema.isMaxLength(4000)),
+  enabled: Schema.Boolean,
+});
+export type AgentProfile = typeof AgentProfile.Type;
+export const AgentScope = Schema.Struct({
+  projectId: ProjectId,
+  threadId: Schema.optionalKey(ThreadId),
+});
+export const AgentDirectory = Schema.Struct({
+  profiles: Schema.Array(AgentProfile),
+  defaultId: AgentId,
+  available: Schema.Boolean,
+});
+export const AgentChange = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("save"),
+    projectId: ProjectId,
+    id: AgentId,
+    expectedRevision: NonNegativeInt,
+    name: AgentProfile.fields.name,
+    instructions: AgentProfile.fields.instructions,
+    enabled: Schema.Boolean,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("bind"),
+    projectId: ProjectId,
+    threadId: ThreadId,
+    id: AgentId,
+  }),
+]);
+export type AgentChange = typeof AgentChange.Type;
+export const AgentChangeResult = Schema.Literals(["saved", "conflict", "invalid", "unavailable"]);
+export type AgentChangeResult = typeof AgentChangeResult.Type;
+
+// Only a leading mention routes a turn. A bracketed address is explicit even after a rename.
+export function addressedAgent(profiles: readonly AgentProfile[], text: string) {
+  const body = text.trimStart();
+  if (!body.startsWith("@")) return undefined;
+  const bracket = /^@\[([^\]\n]+)\](?=\s|$)/u.exec(body);
+  if (bracket) return profiles.find((agent) => agent.name === bracket[1]) ?? null;
+  return profiles
+    .filter(
+      ({ name }) => body.startsWith("@" + name) && /^(?:\s|$)/u.test(body.slice(1 + name.length)),
+    )
+    .sort((a, b) => b.name.length - a.name.length)[0];
+}
+
 const MemoryId = TrimmedNonEmptyString.check(Schema.isMaxLength(160));
 export const MemoryValue = Schema.Struct({
   text: TrimmedNonEmptyString.check(Schema.isMaxLength(600)),

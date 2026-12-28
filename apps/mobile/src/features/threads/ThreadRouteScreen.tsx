@@ -2,6 +2,7 @@ import { ProjectMemorySheet } from "../home/ProjectMemory";
 import {
   agentStatus,
   threadTaskState,
+  profileLabels,
   memoryLabels,
 } from "@t3tools/client-runtime/state/agent-workspace";
 import * as Dialog from "../../components/ui/Dialog";
@@ -1612,18 +1613,27 @@ function ThreadRouteContent(
     selectedThread?.environmentId ?? null,
     AuthSettingsWriteScope,
   );
+  const [agentThread, setAgentThread] = useState<string | null>(null);
   const [memoryThread, setMemoryThread] = useState<string | null>(null);
   const memoryProject =
     canManageMemory && selectedThreadProject && !selectedThreadProject.isScratch
       ? selectedThreadProject
       : null;
   if (memoryProject)
-    activityItems.push({
-      id: "project-memory",
-      title: memoryLabels(m).project,
-      icon: "book",
-      onPress: () => setMemoryThread(routeThreadIdentity),
-    });
+    activityItems.push(
+      {
+        id: "project-roles",
+        title: profileLabels(m).agents,
+        icon: "person.2",
+        onPress: () => setAgentThread(routeThreadIdentity),
+      },
+      {
+        id: "project-memory",
+        title: memoryLabels(m).project,
+        icon: "book",
+        onPress: () => setMemoryThread(routeThreadIdentity),
+      },
+    );
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
       id: "thread-agents",
@@ -1679,6 +1689,18 @@ function ThreadRouteContent(
   return (
     <>
       {inspectorHeader}
+      {memoryProject && threadId && agentThread && agentThread === routeThreadIdentity ? (
+        <ProjectMemorySheet
+          key={agentThread}
+          title={profileLabels(m).agents + " · " + memoryProject.title}
+          target={{
+            environmentId: memoryProject.environmentId,
+            projectId: memoryProject.id,
+            threadId: ThreadId.make(threadId),
+          }}
+          onClose={() => setAgentThread(null)}
+        />
+      ) : null}
       {memoryProject && memoryThread && memoryThread === routeThreadIdentity ? (
         <ProjectMemorySheet
           key={memoryProject.id}

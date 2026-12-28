@@ -1,4 +1,15 @@
-import { memoryLabels, type MemoryTarget } from "@t3tools/client-runtime/state/agent-workspace";
+import {
+  MAIN_AGENT_ID,
+  type AgentProfile,
+  type AgentChangeResult,
+} from "@t3tools/contracts/project";
+import {
+  memoryLabels,
+  type MemoryTarget,
+  type ProjectAgentTarget,
+  agentName,
+  profileLabels,
+} from "@t3tools/client-runtime/state/agent-workspace";
 import { useState } from "react";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { Text, TextInput, View, ViewController, renderRoot } from "nitro-ui-renderer";
@@ -11,10 +22,10 @@ import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { agentWorkspace as desk } from "../../state/agentWorkspace.ts";
 
-const activeTarget = Atom.make<MemoryTarget | null>(null).pipe(Atom.keepAlive);
+const activeTarget = Atom.make<MemoryTarget | ProjectAgentTarget | null>(null).pipe(Atom.keepAlive);
 let sheet: ViewController | undefined;
 let native: T3UIKit | undefined;
-export function openProjectMemory(target: MemoryTarget, title: string) {
+export function openProjectMemory(target: MemoryTarget | ProjectAgentTarget, title: string) {
   appAtomRegistry.set(activeTarget, target);
   if (!sheet) {
     sheet = new ViewController();
@@ -41,9 +52,133 @@ function MemorySheet() {
   const target = useAtomValue(activeTarget);
   return target ? (
     <ScrollPage paddingHorizontal={16} paddingTop={12} paddingBottom={96} gap={12}>
-      <MemoryEditor key={JSON.stringify(target)} target={target} />
+      {"threadId" in target ? (
+        <RoleEditor key={JSON.stringify(target)} target={target} />
+      ) : (
+        <MemoryEditor key={JSON.stringify(target)} target={target} />
+      )}
     </ScrollPage>
   ) : null;
+}
+
+export function RoleEditor({ target }: { target: ProjectAgentTarget }) {
+  const m = useMessages();
+  const t = profileLabels(m);
+  const common = memoryLabels(m);
+  const directory = useAtomValue(desk.directory(target));
+  const [current, setCurrent] = useState<AgentProfile | null | undefined>();
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const edit = (agent: AgentProfile | null) => {
+    setName(agent?.name ?? "");
+    setRole(agent?.instructions ?? "");
+    setCurrent(agent);
+    setError("");
+  };
+  const act = async (change: Promise<AgentChangeResult>) => {
+    setBusy(true);
+    const result = await change;
+    setBusy(false);
+    if (result === "saved") {
+      setCurrent(undefined);
+      setError("");
+    } else setError(t[result]);
+  };
+  if (directory._tag !== "Success" || !directory.value.available)
+    return <Text>{directory._tag === "Initial" ? common.loading : t.unavailable}</Text>;
+  const { profiles, defaultId } = directory.value;
+  return (
+    <View layout={{ gap: 8 }}>
+      {current !== undefined ? (
+        <View layout={{ gap: 8 }}>
+          <TextInput
+            key={"name" + current?.id}
+            placeholder={t.name}
+            defaultValue={name}
+            onTextChanged={({ text }) => setName(text)}
+            layout={{ minHeight: 36 }}
+          />
+          <TextInput
+            key={"role" + current?.id}
+            multiline
+            placeholder={t.instructions}
+            defaultValue={role}
+            onTextChanged={({ text }) => setRole(text)}
+            layout={{ minHeight: 68 }}
+          />
+          <Text>{t.inherit}</Text>
+          <Button
+            compact
+            disabled={busy}
+            label={common.save}
+            onPress={() => void act(desk.saveAgent(target, current, name, role, current?.enabled))}
+          />
+          {current && current.id !== MAIN_AGENT_ID ? (
+            <Button
+              compact
+              disabled={busy}
+              tone="secondary"
+              label={current.enabled ? common.pause : common.resume}
+              onPress={() =>
+                void act(
+                  desk.saveAgent(
+                    target,
+                    current,
+                    current.name,
+                    current.instructions,
+                    !current.enabled,
+                  ),
+                )
+              }
+            />
+          ) : null}
+          <Button
+            compact
+            tone="text"
+            label={common.cancel}
+            onPress={() => {
+              setCurrent(undefined);
+              setError("");
+            }}
+          />
+        </View>
+      ) : (
+        <>
+          {target.threadId ? <Text>{t.select}</Text> : null}
+          {profiles.map((agent) => (
+            <View key={agent.id} layout={{ gap: 8 }}>
+              <Button
+                compact
+                tone={target.threadId && defaultId === agent.id ? "primary" : "secondary"}
+                disabled={busy || Boolean(target.threadId && !agent.enabled)}
+                label={
+                  (target.threadId && defaultId === agent.id ? "✓ " : "") +
+                  agentName(agent, m) +
+                  (agent.enabled ? "" : " · " + common.pause)
+                }
+                onPress={() =>
+                  target.threadId ? void act(desk.bindAgent(target, agent.id)) : edit(agent)
+                }
+              />
+              {target.threadId ? (
+                <Button
+                  compact
+                  tone="text"
+                  label={common.edit + " · @" + agent.name}
+                  onPress={() => edit(agent)}
+                />
+              ) : null}
+            </View>
+          ))}
+          <Button compact tone="secondary" label={"+ " + t.add} onPress={() => edit(null)} />
+          <Text>{t.hint}</Text>
+        </>
+      )}
+      {error ? <Text>{error}</Text> : null}
+    </View>
+  );
 }
 
 export function MemoryEditor({ target }: { target: MemoryTarget }) {

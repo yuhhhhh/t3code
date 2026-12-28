@@ -112,6 +112,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       envMode?: DraftThreadEnvMode;
       startFromOrigin?: boolean;
       replace?: boolean;
+      independent?: boolean;
       /** Keeps Auto routing from moving the draft off the machine `projectRef` names. */
       environmentSelection?: "manual";
       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
@@ -298,7 +299,9 @@ export function createNewThreadHandler(router: AnyRouter) {
       markPromotedDraftThreadByRef(storedDraftThreadRef);
     }
     const emptyStoredDraftThread =
-      reusableStoredDraftThread && !hasContent(reusableStoredDraftThread.draftId)
+      !options?.independent &&
+      reusableStoredDraftThread &&
+      !hasContent(reusableStoredDraftThread.draftId)
         ? reusableStoredDraftThread
         : null;
     const latestActiveDraftThread: DraftThreadState | null = currentRouteTarget
@@ -387,6 +390,7 @@ export function createNewThreadHandler(router: AnyRouter) {
     }
 
     if (
+      !options?.independent &&
       latestActiveDraftThread &&
       currentRouteTarget?.kind === "draft" &&
       latestActiveDraftThread.logicalProjectKey === logicalProjectKey &&

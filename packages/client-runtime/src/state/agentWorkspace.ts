@@ -6,6 +6,10 @@ import {
   type AuthSessionState,
 } from "@t3tools/contracts/auth";
 import {
+  MAIN_AGENT_ID,
+  type AgentProfile,
+  type AgentChange,
+  type AgentChangeResult,
   selectMemory,
   type MemoryItem,
   type MemoryValue,
@@ -62,10 +66,10 @@ import type { createServerEnvironmentAtoms } from "./server.ts";
 import type { createThreadEnvironmentAtoms } from "./threadCommands.ts";
 
 export type AgentState = "running" | "attention" | "failed" | "idle" | "offline";
-export interface AgentNode {
+export interface SessionNode {
   readonly thread: EnvironmentThreadShell;
   readonly key: string;
-  readonly children: AgentNode[];
+  readonly children: SessionNode[];
   readonly state: AgentState;
 }
 
@@ -103,9 +107,9 @@ function agentState(thread: EnvironmentThreadShell): AgentState {
 
 const priority = { attention: 0, running: 1, failed: 2, idle: 3, offline: 4 };
 
-function agentTrees(threads: readonly EnvironmentThreadShell[]) {
-  const byKey = new Map<string, AgentNode>();
-  const roots = new Map<string, AgentNode[]>();
+function sessionTrees(threads: readonly EnvironmentThreadShell[]) {
+  const byKey = new Map<string, SessionNode>();
+  const roots = new Map<string, SessionNode[]>();
   for (const thread of threads) {
     if (
       thread.archivedAt ||
@@ -182,7 +186,10 @@ function agentDefaults(project: EnvironmentProject, config: ServerConfig, now: n
   return {
     modelSelection: selection,
     runtimeMode: settings.defaultRuntimeMode,
-    worktree: !project.isScratch && settings.defaultThreadEnvMode === "worktree",
+    worktree:
+      !project.isScratch &&
+      (config.environment.capabilities.requiredWorktreeBootstrap === true ||
+        settings.defaultThreadEnvMode === "worktree"),
   };
 }
 
@@ -230,7 +237,7 @@ interface AgentTarget {
 }
 
 export interface AgentProject extends AgentTarget {
-  readonly agents: readonly AgentNode[];
+  readonly sessions: readonly SessionNode[];
 }
 
 interface AgentResult {
@@ -277,6 +284,54 @@ export function workspacePage(raw: unknown): WorkspacePage {
     default:
       return "global";
   }
+}
+
+export type ProjectAgentTarget = {
+  environmentId: EnvironmentId;
+  projectId: ProjectId;
+  threadId?: ThreadId;
+};
+// A request or recommendation can prefill the normal editor. Only the explicit save writes it.
+export function proposedAgent(text: string) {
+  const first = text.trim().split("\n", 1)[0]?.slice(0, 240) ?? "";
+  const match =
+    /^(?:(?:请|帮我|请帮我|我想|建议|建议你|可以|我建议|我们可以)\s*){0,3}(?:新建|添加|创建|增加|设立)(?:一[名个位])?\s*(?:(?:专门)?负责)?\s*(.{1,48}?)\s*(?:的)?\s*(?:Agent|智能体)(?:[，,。：:\s]|$)/iu.exec(
+      first,
+    ) ??
+    /^(?:(?:please|i recommend|i suggest)\s+)?(?:create|add|creating|adding)\s+(?:(?:a|an)\s+)?(.{1,48}?)\s+agent(?:[,:.\s]|$)/iu.exec(
+      first,
+    );
+  const name = match?.[1]?.replace(/^[「“"'*]+|[」”"'*]+$/gu, "").trim();
+  if (!name || /[@[\]]/u.test(name)) return null;
+  const details = text
+    .trim()
+    .slice(match?.[0].length ?? 0)
+    .trim();
+  return { name, instructions: (details || name).slice(0, 4000) };
+}
+
+export function profileLabels(m: M) {
+  return {
+    main: m(msg("Main agent")),
+    sessions: m(msg("Chats")),
+    newSession: m(msg("New chat")),
+    empty: m(msg("No chats yet")),
+    agents: m(msg("Agents")),
+    add: m(msg("Create agent")),
+    edit: m(msg("Edit agent")),
+    name: m(msg("Agent name")),
+    instructions: m(msg("Responsibilities and instructions")),
+    inherit: m(msg("Uses this chat’s model and permissions.")),
+    hint: m(msg("Start a message with @name to call an agent once.")),
+    select: m(msg("Default for this chat")),
+    once: m(msg("This turn only")),
+    invalid: m(msg("Choose a unique name and describe the role.")),
+    unavailable: m(msg("Agent unavailable")),
+    conflict: m(msg("Agent changed on another device. Reopen to edit.")),
+  };
+}
+export function agentName(agent: Pick<AgentProfile, "name" | "id">, m: M) {
+  return agent.id === MAIN_AGENT_ID && agent.name === "Main" ? profileLabels(m).main : agent.name;
 }
 
 export function memoryLabels(m: M) {
@@ -342,7 +397,7 @@ export function workspaceLabels(m: M) {
   };
 }
 
-export function attentionReason(node: AgentNode, m: M) {
+export function attentionReason(node: SessionNode, m: M) {
   const { thread } = node;
   if (thread.hasPendingApprovals) return m(msg("Approval required"));
   if (thread.hasActionableProposedPlan) return m(msg("Review plan"));
@@ -350,33 +405,33 @@ export function attentionReason(node: AgentNode, m: M) {
   return m(msg("Input required"));
 }
 
-export function agentBranchActive(node: AgentNode, selected?: string | null): boolean {
+export function sessionBranchActive(node: SessionNode, selected?: string | null): boolean {
   return (
     node.state !== "idle" ||
     node.key === selected ||
-    node.children.some((child) => agentBranchActive(child, selected))
+    node.children.some((child) => sessionBranchActive(child, selected))
   );
 }
 
-export function matchesAgent(node: AgentNode, query: string): boolean {
+export function matchesSession(node: SessionNode, query: string): boolean {
   return (
     node.thread.title.toLowerCase().includes(query) ||
-    node.children.some((child) => matchesAgent(child, query))
+    node.children.some((child) => matchesSession(child, query))
   );
 }
 
 function agentGroups(projects: readonly AgentProject[]) {
   const entries = projects.filter((p) => !p.project.isScratch);
   const global = projects.filter((p) => p.project.isScratch);
-  const attention: { entry: AgentProject; node: AgentNode }[] = [];
+  const attention: { entry: AgentProject; node: SessionNode }[] = [];
 
   for (const entry of projects) {
-    const visit = (node: AgentNode) => {
+    const visit = (node: SessionNode) => {
       if (entry.connected && (node.state === "attention" || node.state === "failed"))
         attention.push({ entry, node });
       for (const child of node.children) visit(child);
     };
-    for (const node of entry.agents) {
+    for (const node of entry.sessions) {
       visit(node);
     }
   }
@@ -399,7 +454,7 @@ export type ActivityFilter = "all" | "running" | "completed";
 export interface WorkspaceTask {
   readonly id: string;
   readonly title: string;
-  readonly members: { entry: AgentProject; node: AgentNode }[];
+  readonly members: { entry: AgentProject; node: SessionNode }[];
   updatedAt: string;
   state: TaskState;
   running: boolean;
@@ -416,14 +471,14 @@ export function threadTaskState(
     return "offline";
   return state === "idle" && thread.latestRun?.status === "completed" ? "completed" : state;
 }
-export function taskMemberState(entry: AgentProject, node: AgentNode): TaskState {
+export function taskMemberState(entry: AgentProject, node: SessionNode): TaskState {
   return entry.connected ? threadTaskState(node.thread, node.state) : "offline";
 }
 
 function workspaceTasks(projects: readonly AgentProject[]) {
   const byId = new Map<string, WorkspaceTask>();
   for (const entry of projects) {
-    for (const node of entry.agents) {
+    for (const node of entry.sessions) {
       const { id, updatedAt, title } = node.thread;
       // Only the shared launch ID groups work. Identical names can belong to unrelated machines.
       const batch = batchPattern.exec(id)?.[1];
@@ -437,7 +492,7 @@ function workspaceTasks(projects: readonly AgentProject[]) {
         members: [],
       };
       task.members.push({ entry, node });
-      const visit = (member: AgentNode) => {
+      const visit = (member: SessionNode) => {
         const state = taskMemberState(entry, member);
         if (taskPriority[state] < taskPriority[task.state]) task.state = state;
         if (state === "running") task.running = true;
@@ -523,11 +578,11 @@ export function createAgentWorkspace(input: {
   >;
   readonly threadCommands: Pick<
     ReturnType<typeof createThreadEnvironmentAtoms>,
-    "startTurn" | "interruptTurn"
+    "startTurn" | "interruptTurn" | "createConversation"
   >;
   readonly projectCommands: Pick<
     ReturnType<typeof createProjectEnvironmentAtoms>,
-    "openScratch" | "memory" | "changeMemory"
+    "openScratch" | "memory" | "changeMemory" | "agents" | "changeAgent"
   >;
   readonly uuid: () => string;
   readonly source: "web" | "mobile";
@@ -577,6 +632,83 @@ export function createAgentWorkspace(input: {
     }
     return Array.from(hosts, ([environmentId, host]) => ({ environmentId, host }));
   });
+  const directory = ({ environmentId, ...scope }: ProjectAgentTarget) =>
+    input.projectCommands.agents({ environmentId, input: scope });
+  const changeAgent = async (
+    environmentId: EnvironmentId,
+    change: AgentChange,
+  ): Promise<AgentChangeResult> => {
+    const result = await runAtomCommand(registry, input.projectCommands.changeAgent, {
+      environmentId,
+      input: change,
+    });
+    return result._tag === "Success" ? result.value : "unavailable";
+  };
+  const bindAgent = (target: ProjectAgentTarget, id: string) =>
+    target.threadId
+      ? changeAgent(target.environmentId, {
+          type: "bind",
+          projectId: target.projectId,
+          threadId: target.threadId,
+          id,
+        })
+      : Promise.resolve("invalid" as const);
+  const saveAgent = (
+    target: ProjectAgentTarget,
+    prior: AgentProfile | null,
+    name: string,
+    instructions: string,
+    enabled = true,
+  ) => {
+    const cleaned = name.trim();
+    if (
+      !cleaned ||
+      cleaned.length > 48 ||
+      /[@[\]\r\n]/u.test(cleaned) ||
+      instructions.trim().length > 4000 ||
+      (!instructions.trim() && prior?.id !== MAIN_AGENT_ID)
+    )
+      return Promise.resolve("invalid" as const);
+    return changeAgent(target.environmentId, {
+      type: "save",
+      projectId: target.projectId,
+      id: prior?.id ?? uuid(),
+      name: cleaned,
+      instructions: instructions.trim(),
+      enabled,
+      expectedRevision: prior?.revision ?? 0,
+    });
+  };
+  const createChat = async (entry: AgentProject, title: string, agentId = MAIN_AGENT_ID) => {
+    const { environmentId, id: projectId } = entry.project;
+    const threadId = ThreadId.make(uuid());
+    const defaults = entry.defaults;
+    if (!entry.writable || !defaults || defaults.worktree) return null;
+    if (
+      agentId !== MAIN_AGENT_ID &&
+      (await bindAgent({ environmentId, projectId, threadId }, agentId)) !== "saved"
+    )
+      return null;
+    const result = await runAtomCommand(registry, input.threadCommands.createConversation, {
+      environmentId,
+      input: {
+        type: "thread.create",
+        commandId: CommandId.make(uuid()),
+        threadId,
+        projectId,
+        title,
+        titleRenamed: false,
+        modelSelection: defaults.modelSelection,
+        runtimeMode: defaults.runtimeMode,
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: input.source,
+      },
+    });
+    return result._tag === "Success" ? scopeThreadRef(environmentId, threadId) : null;
+  };
   const memory = (target: MemoryTarget) =>
     input.projectCommands.memory({
       environmentId: target.environmentId,
@@ -769,12 +901,12 @@ export function createAgentWorkspace(input: {
     }),
   );
   const projects = Atom.make((get): readonly AgentProject[] => {
-    const groups = agentTrees(get(input.threads));
+    const groups = sessionTrees(get(input.threads));
     return get(targets).flatMap((target) => {
       const agents = groups.get(target.key) ?? [];
-      if (!target.project.isScratch) return [{ ...target, agents }];
+      if (!target.project.isScratch) return [{ ...target, sessions: agents }];
       const coordinators = agents.filter((node) => node.thread.id.startsWith("global-"));
-      return coordinators.length ? [{ ...target, agents: coordinators }] : [];
+      return coordinators.length ? [{ ...target, sessions: coordinators }] : [];
     });
   });
   const groups = Atom.make((get) => agentGroups(get(projects)));
@@ -997,6 +1129,10 @@ export function createAgentWorkspace(input: {
     memoryCount,
     automation,
     attentionCount,
+    directory,
+    bindAgent,
+    saveAgent,
+    createChat,
     memoryHosts,
     memoryPreview,
     memoryEditor,

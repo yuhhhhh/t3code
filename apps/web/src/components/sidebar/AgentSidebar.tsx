@@ -1,26 +1,22 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  scopedThreadKey,
-  scopeProjectRef,
-  scopeThreadRef,
-} from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   agentStatus,
   threadTaskState,
-  agentBranchActive,
-  matchesAgent,
+  sessionBranchActive,
+  matchesSession,
   workspaceLabels,
   workspacePage,
   workspaceSections,
   type AgentProject,
-  type AgentNode,
+  type SessionNode,
   type WorkspaceSection,
 } from "@t3tools/client-runtime/state/agent-workspace";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
 import {
   ActivityIcon,
-  BotIcon,
+  MessageSquareIcon,
   ChevronRightIcon,
   FolderClosedIcon,
   FolderOpenIcon,
@@ -36,7 +32,7 @@ import {
 import { useRef, useState } from "react";
 import { openCommandPalette } from "../../commandPaletteBus";
 import { isElectron } from "../../env";
-import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import { ProjectRoles, useNewChat } from "../ProjectAgents";
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
 import { cn } from "../../lib/utils";
 import { agentWorkspace as desk } from "../../state/agentWorkspace";
@@ -69,12 +65,12 @@ type TreeContext = {
   rename: ReturnType<typeof useThreadRename>;
 };
 
-function AgentBranch({
+function SessionBranch({
   node,
   context,
   connected,
 }: {
-  node: AgentNode;
+  node: SessionNode;
   context: TreeContext;
   connected: boolean;
 }) {
@@ -112,7 +108,7 @@ function AgentBranch({
             <ChevronRightIcon className={cn("size-3.5", expanded && "rotate-90")} />
           </Button>
         ) : (
-          <BotIcon className="mx-1 size-3.5 shrink-0 text-sidebar-muted-foreground" />
+          <MessageSquareIcon className="mx-1 size-3.5 shrink-0 text-sidebar-muted-foreground" />
         )}
         {rename.renamingThreadKey === node.key ? (
           <ThreadRenameInput
@@ -171,7 +167,7 @@ function AgentBranch({
       {expanded && canExpand ? (
         <ul className="ml-3 border-l border-sidebar-border pl-1">
           {node.children.map((child) => (
-            <AgentBranch key={child.key} node={child} connected={connected} context={context} />
+            <SessionBranch key={child.key} node={child} connected={connected} context={context} />
           ))}
         </ul>
       ) : null}
@@ -192,18 +188,18 @@ function ProjectBranch({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const start = useNewThreadHandler();
+  const start = useNewChat(entry, context.close);
   const [folded, setFolded] = useState(false);
   const [all, setAll] = useState(false);
-  const { project, agents, key } = entry;
+  const { project, sessions, key } = entry;
   const { query, active, close } = context;
   const matchesProject = project.title.toLowerCase().includes(query);
-  const shown = matchesProject ? agents : agents.filter((a) => matchesAgent(a, query));
+  const shown = matchesProject ? sessions : sessions.filter((a) => matchesSession(a, query));
   if (!matchesProject && !shown.length) return null;
   const expanded = !folded || !!query;
   const Folder = expanded ? FolderOpenIcon : FolderClosedIcon;
   const visible =
-    all || query ? shown : shown.filter((node, i) => i < 5 || agentBranchActive(node, active));
+    all || query ? shown : shown.filter((node, i) => i < 5 || sessionBranchActive(node, active));
   return (
     <li className="mb-2">
       <div
@@ -243,20 +239,25 @@ function ProjectBranch({
           <Button
             size="icon-xs"
             variant="ghost-muted"
-            aria-label={gt`New agent in ${{ project: project.title }}`}
-            onClick={() => {
-              close();
-              void start(scopeProjectRef(project.environmentId, project.id));
-            }}
+            aria-label={gt`New chat in ${{ project: project.title }}`}
+            onClick={() => void start()}
           >
             <PlusIcon />
           </Button>
         ) : null}
       </div>
+      {expanded && !query ? (
+        <div className="mt-1 ml-6 text-xs font-medium text-muted-foreground">{gt`Chats`}</div>
+      ) : null}
       {expanded && shown.length > 0 ? (
         <ul className="ml-3 border-l border-sidebar-border pl-1.5">
           {visible.map((node) => (
-            <AgentBranch key={node.key} node={node} connected={entry.connected} context={context} />
+            <SessionBranch
+              key={node.key}
+              node={node}
+              connected={entry.connected}
+              context={context}
+            />
           ))}
           {shown.length > 5 && !query && (all || visible.length < shown.length) ? (
             <li>
@@ -266,6 +267,9 @@ function ProjectBranch({
             </li>
           ) : null}
         </ul>
+      ) : null}
+      {expanded && !query && entry.canManageMemory && !project.isScratch ? (
+        <ProjectRoles key={entry.key} compact entry={entry} close={close} />
       ) : null}
     </li>
   );
@@ -411,7 +415,7 @@ export function AgentSidebar({ routeReveal }: { routeReveal: SidebarRouteReveal 
             !entries.some(
               (entry) =>
                 entry.project.title.toLowerCase().includes(context.query) ||
-                entry.agents.some((node) => matchesAgent(node, context.query)),
+                entry.sessions.some((node) => matchesSession(node, context.query)),
             ) ? (
               <li className="px-2 py-3 text-xs text-muted-foreground">{gt`No matching projects.`}</li>
             ) : null}

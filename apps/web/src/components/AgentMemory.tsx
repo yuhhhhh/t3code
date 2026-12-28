@@ -1,3 +1,4 @@
+import { SuggestedAgent } from "./ProjectAgents";
 import { useAtomValue } from "@effect/atom-react";
 import { useMessages } from "gt-react";
 import { useState } from "react";
@@ -290,16 +291,22 @@ export function RememberMessage({
   )
     return null;
   return (
-    <MemoryButton
-      key={project.id}
-      target={{
-        environmentId: threadRef.environmentId,
-        projectId: project.id,
-        sourceMessageId: messageId,
-      }}
-      title={project.title}
-      message={text}
-    />
+    <>
+      <SuggestedAgent
+        target={{ environmentId: threadRef.environmentId, projectId: project.id }}
+        text={text}
+      />
+      <MemoryButton
+        key={project.id}
+        target={{
+          environmentId: threadRef.environmentId,
+          projectId: project.id,
+          sourceMessageId: messageId,
+        }}
+        title={project.title}
+        message={text}
+      />
+    </>
   );
 }
 

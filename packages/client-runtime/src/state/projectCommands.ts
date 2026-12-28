@@ -237,6 +237,17 @@ export function createProjectEnvironmentAtoms<R, E>(
       scheduler: projectScheduler,
       concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
     }),
+    agents: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:projects:agents",
+      tag: WS_METHODS.projectsAgents,
+      idleTtlMs: 0,
+    }),
+    changeAgent: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:change-agent",
+      tag: WS_METHODS.projectsChangeAgent,
+      scheduler: projectScheduler,
+      concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
+    }),
     memory: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:projects:memory",
       tag: WS_METHODS.projectsMemory,

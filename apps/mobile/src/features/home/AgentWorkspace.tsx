@@ -1,9 +1,10 @@
-import { MemoryEditor } from "./ProjectMemory";
+import { MemoryEditor, RoleEditor } from "./ProjectMemory";
 import type { OpenThread as OpenThreadRef } from "./HostPressurePill";
 import { useAtomValue } from "@effect/atom-react";
 import {
   attentionReason,
   workspaceLabels,
+  profileLabels,
   memoryLabels,
   type MemoryTarget,
   workspaceRunTitle,
@@ -22,7 +23,7 @@ import {
   processTitle,
   processMessage,
   type WorkspacePage,
-  type AgentNode,
+  type SessionNode,
   type AgentProject,
 } from "@t3tools/client-runtime/state/agent-workspace";
 import { useState } from "react";
@@ -38,15 +39,15 @@ import { editDraft } from "../settings/scheduledTaskDraft";
 import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 
-type OpenThread = (thread: AgentNode["thread"]) => void;
+type OpenThread = (thread: SessionNode["thread"]) => void;
 
-function AgentRow({
+function SessionRow({
   node,
   entry,
   onOpen,
   nested = false,
 }: {
-  node: AgentNode;
+  node: SessionNode;
   entry: AgentProject;
   onOpen: OpenThread;
   nested?: boolean;
@@ -88,20 +89,31 @@ function AgentRow({
       </View>
       {expanded
         ? node.children.map((child) => (
-            <AgentRow key={child.key} entry={entry} node={child} onOpen={onOpen} nested />
+            <SessionRow key={child.key} entry={entry} node={child} onOpen={onOpen} nested />
           ))
         : null}
     </View>
   );
 }
 
-function AgentCard({ entry, onOpen }: { entry: AgentProject; onOpen: OpenThread }) {
+function AgentCard({
+  entry,
+  onOpen,
+  onOpenRef,
+}: {
+  entry: AgentProject;
+  onOpen: OpenThread;
+  onOpenRef: OpenThreadRef;
+}) {
   const m = useMessages();
 
   const [folded, setFolded] = useState(false);
   const [all, setAll] = useState(false);
-  const agents = entry.agents;
-  if (entry.project.isScratch && !agents.length) return null;
+  const t = profileLabels(m);
+  const [roles, setRoles] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const sessions = entry.sessions;
+  if (entry.project.isScratch && !sessions.length) return null;
   return (
     <View className="gap-2 rounded-2xl bg-subtle p-4">
       {entry.project.isScratch ? (
@@ -117,19 +129,49 @@ function AgentCard({ entry, onOpen }: { entry: AgentProject; onOpen: OpenThread 
       <Text className="text-sm text-foreground-muted">
         {entry.host} · {agentProjectModel(entry, m)}
       </Text>
+      {!folded &&
+      entry.writable &&
+      entry.defaults &&
+      !entry.defaults.worktree &&
+      !entry.project.isScratch ? (
+        <Button
+          size="compact"
+          tone="secondary"
+          label={"+ " + t.newSession}
+          onPress={async () => {
+            const ref = await desk.createChat(entry, t.newSession);
+            setFailed(!ref);
+            if (ref) onOpenRef(ref);
+          }}
+        />
+      ) : null}
+      {failed ? <Text>{t.unavailable}</Text> : null}
+      {!folded && entry.canManageMemory && !entry.project.isScratch ? (
+        <Button
+          size="compact"
+          tone="text"
+          label={(roles ? "▾ " : "▸ ") + t.agents}
+          onPress={() => setRoles(!roles)}
+        />
+      ) : null}
+      {!folded && roles && entry.canManageMemory && !entry.project.isScratch ? (
+        <RoleEditor
+          target={{ environmentId: entry.project.environmentId, projectId: entry.project.id }}
+        />
+      ) : null}
       {!folded && entry.canManageMemory && !entry.project.isScratch ? (
         <MemoryPanel
           target={{ environmentId: entry.project.environmentId, projectId: entry.project.id }}
         />
       ) : null}
       {!folded &&
-        (all ? agents : agents.slice(0, 4)).map((node) => (
-          <AgentRow key={node.key} entry={entry} node={node} onOpen={onOpen} />
+        (all ? sessions : sessions.slice(0, 4)).map((node) => (
+          <SessionRow key={node.key} entry={entry} node={node} onOpen={onOpen} />
         ))}
-      {!folded && !entry.agents.length ? (
-        <Text className="text-sm text-foreground-muted">{m(msg("No agents yet"))}</Text>
+      {!folded && !entry.sessions.length ? (
+        <Text className="text-sm text-foreground-muted">{t.empty}</Text>
       ) : null}
-      {!folded && agents.length > 4 ? (
+      {!folded && sessions.length > 4 ? (
         <Button
           size="compact"
           tone="text"
@@ -396,7 +438,7 @@ function TaskActivity({ onOpen, monitor }: { onOpen: OpenThread; monitor: boolea
                   <Text className="text-sm text-foreground-muted">
                     {entry.project.title} · {entry.host}
                   </Text>
-                  <AgentRow
+                  <SessionRow
                     entry={entry}
                     node={node}
                     onOpen={onOpen}
@@ -714,7 +756,7 @@ export function AgentWorkspace({
       ) : null}
       {page === "projects"
         ? [...global, ...entries].map((entry) => (
-            <AgentCard key={entry.key} entry={entry} onOpen={onOpen} />
+            <AgentCard onOpenRef={onOpenRef} key={entry.key} entry={entry} onOpen={onOpen} />
           ))
         : null}
       {page === "automation" ? (
@@ -756,7 +798,7 @@ export function AgentWorkspace({
                 {entry.project.isScratch ? labels.global : entry.project.title} ·{" "}
                 {attentionReason(node, m)}
               </Text>
-              <AgentRow
+              <SessionRow
                 node={node}
                 entry={entry}
                 onOpen={onOpen}

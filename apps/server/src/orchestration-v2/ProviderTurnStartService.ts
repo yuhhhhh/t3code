@@ -2257,8 +2257,23 @@ export const layer: Layer.Layer<
               scratchRoot,
             }
           : undefined;
+      const role = providerMessage.projectAgent
+        ? yield* projects.agents.instructions(
+            projection.thread.projectId,
+            providerMessage.projectAgent,
+          )
+        : "";
+      if (role === null) {
+        yield* settleStartFailure({
+          signal: "project-agent-unavailable",
+          title: "Project agent unavailable",
+          error: new Error("The project agent is disabled or no longer available."),
+        });
+        return;
+      }
       const memory = memoryTurn && (yield* projects.memory.prepare(memoryTurn, providerMessage.id));
       const turnContext = [
+        role,
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE
@@ -3344,6 +3359,9 @@ export const layer: Layer.Layer<
         loadedProviderThread;
       const runningProviderThread: OrchestrationV2ProviderThread = {
         ...currentProviderThread,
+        ...(providerThread.projectAgentKey
+          ? { projectAgentKey: providerThread.projectAgentKey }
+          : {}),
         contextUsage: handoffUsage,
         id: providerThread.id,
         driver: session.driver,

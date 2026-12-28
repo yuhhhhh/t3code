@@ -76,6 +76,7 @@ export function isVideoAttachment(attachment: ChatFileAttachment): boolean {
 }
 
 export interface ChatMessage {
+  readonly projectAgent?: import("@t3tools/contracts/project").ProjectAgentRef;
   readonly context?:
     | import("@t3tools/contracts/composerContext").OrchestrationMessageContext
     | undefined;

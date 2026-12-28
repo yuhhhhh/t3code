@@ -1,4 +1,15 @@
-import { memoryLabels, type MemoryTarget } from "@t3tools/client-runtime/state/agent-workspace";
+import {
+  MAIN_AGENT_ID,
+  type AgentProfile,
+  type AgentChangeResult,
+} from "@t3tools/contracts/project";
+import {
+  memoryLabels,
+  type MemoryTarget,
+  type ProjectAgentTarget,
+  agentName,
+  profileLabels,
+} from "@t3tools/client-runtime/state/agent-workspace";
 import { useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { useMessages } from "gt-react-native";
@@ -13,7 +24,7 @@ export function ProjectMemorySheet({
   title,
   onClose,
 }: {
-  target: MemoryTarget;
+  target: MemoryTarget | ProjectAgentTarget;
   title: string;
   onClose: () => void;
 }) {
@@ -25,9 +36,129 @@ export function ProjectMemorySheet({
         contentContainerClassName="gap-5 p-5 pb-16"
         keyboardShouldPersistTaps="handled"
       >
-        <MemoryEditor target={target} />
+        {"threadId" in target ? <RoleEditor target={target} /> : <MemoryEditor target={target} />}
       </ScrollView>
     </Sheet>
+  );
+}
+
+export function RoleEditor({ target }: { target: ProjectAgentTarget }) {
+  const m = useMessages();
+  const t = profileLabels(m);
+  const common = memoryLabels(m);
+  const directory = useAtomValue(desk.directory(target));
+  const [current, setCurrent] = useState<AgentProfile | null | undefined>();
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const edit = (agent: AgentProfile | null) => {
+    setName(agent?.name ?? "");
+    setRole(agent?.instructions ?? "");
+    setCurrent(agent);
+    setError("");
+  };
+  const act = async (change: Promise<AgentChangeResult>) => {
+    setBusy(true);
+    const result = await change;
+    setBusy(false);
+    if (result === "saved") {
+      setCurrent(undefined);
+      setError("");
+    } else setError(t[result]);
+  };
+  if (directory._tag !== "Success" || !directory.value.available)
+    return <Text>{directory._tag === "Initial" ? common.loading : t.unavailable}</Text>;
+  const { profiles, defaultId } = directory.value;
+  return (
+    <View className="gap-2">
+      {current !== undefined ? (
+        <View className="gap-2">
+          <TextInput
+            key={"name" + current?.id}
+            placeholder={t.name}
+            className="rounded-xl bg-subtle p-3"
+            value={name}
+            onChangeText={setName}
+          />
+          <TextInput
+            key={"role" + current?.id}
+            multiline
+            placeholder={t.instructions}
+            className="rounded-xl bg-subtle p-3"
+            value={role}
+            onChangeText={setRole}
+          />
+          <Text>{t.inherit}</Text>
+          <Button
+            size="compact"
+            disabled={busy}
+            label={common.save}
+            onPress={() => void act(desk.saveAgent(target, current, name, role, current?.enabled))}
+          />
+          {current && current.id !== MAIN_AGENT_ID ? (
+            <Button
+              size="compact"
+              disabled={busy}
+              tone="secondary"
+              label={current.enabled ? common.pause : common.resume}
+              onPress={() =>
+                void act(
+                  desk.saveAgent(
+                    target,
+                    current,
+                    current.name,
+                    current.instructions,
+                    !current.enabled,
+                  ),
+                )
+              }
+            />
+          ) : null}
+          <Button
+            size="compact"
+            tone="text"
+            label={common.cancel}
+            onPress={() => {
+              setCurrent(undefined);
+              setError("");
+            }}
+          />
+        </View>
+      ) : (
+        <>
+          {target.threadId ? <Text>{t.select}</Text> : null}
+          {profiles.map((agent) => (
+            <View key={agent.id} className="gap-2">
+              <Button
+                size="compact"
+                tone={target.threadId && defaultId === agent.id ? "primary" : "secondary"}
+                disabled={busy || Boolean(target.threadId && !agent.enabled)}
+                label={
+                  (target.threadId && defaultId === agent.id ? "✓ " : "") +
+                  agentName(agent, m) +
+                  (agent.enabled ? "" : " · " + common.pause)
+                }
+                onPress={() =>
+                  target.threadId ? void act(desk.bindAgent(target, agent.id)) : edit(agent)
+                }
+              />
+              {target.threadId ? (
+                <Button
+                  size="compact"
+                  tone="text"
+                  label={common.edit + " · @" + agent.name}
+                  onPress={() => edit(agent)}
+                />
+              ) : null}
+            </View>
+          ))}
+          <Button size="compact" tone="secondary" label={"+ " + t.add} onPress={() => edit(null)} />
+          <Text>{t.hint}</Text>
+        </>
+      )}
+      {error ? <Text>{error}</Text> : null}
+    </View>
   );
 }
 

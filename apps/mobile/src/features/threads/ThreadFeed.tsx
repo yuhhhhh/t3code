@@ -1,3 +1,4 @@
+import { agentName } from "@t3tools/client-runtime/state/agent-workspace";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { useAtomValue } from "@effect/atom-react";
@@ -3148,6 +3149,10 @@ function renderFeedEntry(
                 </Text>
               ) : null}
               <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
+                {message.projectedItem?.item.type === "user_message" &&
+                message.projectedItem.item.projectAgent
+                  ? "@" + agentName(message.projectedItem.item.projectAgent, m) + " · "
+                  : null}
                 {entry.pendingMessage &&
                 !entry.acknowledged &&
                 entry.id !== props.pendingFoldMessageId

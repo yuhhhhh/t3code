@@ -47,7 +47,9 @@ describe("RPC authorization scopes", () => {
   });
 
   it("requires the settings grant to read or change saved memories", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.projectsAgents)).toBe(AuthSettingsWriteScope);
     expect(requiredScopeForRpcMethod(WS_METHODS.projectsMemory)).toBe(AuthSettingsWriteScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.projectsChangeAgent)).toBe(AuthSettingsWriteScope);
     expect(requiredScopeForRpcMethod(WS_METHODS.projectsChangeMemory)).toBe(AuthSettingsWriteScope);
   });
 

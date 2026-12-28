@@ -4639,6 +4639,13 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                                 activeThreadModelSelection={composerThreadModelSelection}
                                 activeProjectId={activeProject?.id ?? null}
+                                showProjectAgents={Boolean(
+                                  activeProject &&
+                                  !activeProject.isScratch &&
+                                  !activeThread?.linkOrigin &&
+                                  !activeThread?.lineage.sideChat &&
+                                  !activeThread?.lineage.workflowStep,
+                                )}
                                 projectName={activeProject?.title}
                                 compactThreadUnavailable={compactThreadUnavailable}
                                 compactDisabled={compactDisabled}

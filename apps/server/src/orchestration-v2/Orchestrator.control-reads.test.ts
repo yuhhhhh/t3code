@@ -49,6 +49,8 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { CanUseProjectAgents } from "./CommandPolicy.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -5233,4 +5235,102 @@ it.effect("a wake reads a delegated child's history only to join an open follow-
     assert.equal((yield* send("joins-owner", "wake")).delegatedTaskId, first.delegatedTaskId);
     assert.lengthOf(yield* tasks, 4);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "keeps the visible chat but switches native history when addressing another project agent",
+  () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectStore.make;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const now = yield* DateTime.now;
+      const at = DateTime.formatIso(now);
+      const projectId = ProjectId.make("roles");
+      const threadId = ThreadId.make("order-review");
+      yield* projects.apply({
+        aggregateKind: "project",
+        aggregateId: projectId,
+        occurredAt: at,
+        sequence: 1,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        eventId: EventId.make("add-project"),
+        type: "project.created",
+        payload: {
+          projectId,
+          title: "Orders",
+          workspaceRoot: "/orders",
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: at,
+          updatedAt: at,
+        },
+      });
+      assert.equal(
+        yield* projects.agents.change({
+          type: "save",
+          projectId,
+          id: "audit",
+          name: "Audit",
+          instructions: "Audit payments",
+          expectedRevision: 0,
+          enabled: true,
+        }),
+        "saved",
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId,
+        title: "新建会话",
+        titleRenamed: false,
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const turn = Effect.fnUntraced(function* (text: string) {
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(text),
+          threadId,
+          messageId: MessageId.make(text),
+          text,
+          titleSeed: text,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const projection = yield* store.getThreadProjection(threadId);
+        const run = projection.runs.at(-1)!;
+        yield* store.apply({
+          id: EventId.make("done-" + text),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status: "completed", completedAt: now },
+        });
+        return run.providerThreadId;
+      });
+      const lead = yield* turn("Implement");
+      const review = yield* turn("@[Audit] Verify");
+      assert.notEqual(lead, review);
+      assert.equal(yield* turn("Revise"), lead);
+      const result = yield* store.getThreadProjection(threadId);
+      assert.deepEqual(
+        result.messages.map((m) => m.projectAgent?.name),
+        ["Main", "Audit", "Main"],
+      );
+      assert.equal(result.thread.title, "Implement");
+      assert.lengthOf(result.providerThreads, 2);
+    }).pipe(Effect.provideService(CanUseProjectAgents, true), Effect.provide(layerTest)),
 );

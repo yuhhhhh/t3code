@@ -1,4 +1,6 @@
-import { workspaceLabels } from "@t3tools/client-runtime/state/agent-workspace";
+import { agentWorkspace } from "../state/agentWorkspace";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { workspaceLabels, profileLabels } from "@t3tools/client-runtime/state/agent-workspace";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
@@ -2591,7 +2593,39 @@ function OpenCommandPaletteDialog(props: {
           name: newProjectName,
           publishTo: newProjectPublishes ? newProjectPublishTarget : null,
         },
-        (projectRef, project) => openSyncedProject(projectRef, project, projectOpen),
+        async (projectRef, project) => {
+          // Retargeting a draft must preserve its content and pending workspace setup.
+          if (
+            addProjectDraftId === null &&
+            projectOpen.isCurrent() &&
+            router.latestLocation.pathname === projectOpen.pathname
+          ) {
+            const entry = appAtomRegistry
+              .get(agentWorkspace.projects)
+              .find(
+                ({ project: p }) =>
+                  p.id === projectRef.projectId && p.environmentId === projectRef.environmentId,
+              );
+            if (entry && !entry.sessions.length && entry.canManageMemory) {
+              const thread = await agentWorkspace.createChat(
+                entry,
+                profileLabels(messages).newSession,
+              );
+              if (thread) {
+                if (
+                  projectOpen.isCurrent() &&
+                  router.latestLocation.pathname === projectOpen.pathname
+                )
+                  await navigate({
+                    to: "/$environmentId/$threadId",
+                    params: buildThreadRouteParams(thread),
+                  });
+                return;
+              }
+            }
+          }
+          await openSyncedProject(projectRef, project, projectOpen);
+        },
       ),
     );
     newProjectSubmittingRef.current = false;

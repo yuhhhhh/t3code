@@ -17,6 +17,9 @@ const collectComposerInlineTokens = (
 
 describe("collectComposerInlineTokens", () => {
   it("collects file links, mentions, and skills with source ranges", () => {
+    expect(
+      collectComposerInlineTokens("@[Payment audit] inspect @orders.ts ").map((t) => t.source),
+    ).toEqual(["@orders.ts"]);
     const text = "Use $ui and inspect [Chat.tsx](src/Chat.tsx) with @AGENTS.md please";
 
     expect(collectComposerInlineTokens(text)).toEqual([

@@ -805,6 +805,10 @@ export const markThreadUnread = Effect.fn("EnvironmentCommands.markThreadUnread"
   });
 });
 
+export const createConversation = (
+  input: Extract<OrchestrationV2Command, { type: "thread.create" }>,
+) => dispatch(input);
+
 export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadMetadata")(
   function* (input: UpdateThreadMetadataInput) {
     const commandId = yield* allocateCommandId(input);

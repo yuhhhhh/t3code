@@ -1,3 +1,4 @@
+import { agentName } from "@t3tools/client-runtime/state/agent-workspace";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -952,7 +953,10 @@ const UserMessage = memo(function UserMessage(props: {
         <View layout={USER_META_LAYOUT}>
           <DeliveryBadge message={message} continuesSteer={props.continuesSteer} />
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
-            {formatMessageTime(message.createdAt)}
+            {(message.projectedItem?.item.type === "user_message" &&
+            message.projectedItem.item.projectAgent
+              ? "@" + agentName(message.projectedItem.item.projectAgent, m) + " · "
+              : "") + formatMessageTime(message.createdAt)}
           </Text>
           {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
         </View>

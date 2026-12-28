@@ -2,6 +2,7 @@ import { openProjectMemory } from "../home/ProjectMemory.tsx";
 import {
   agentStatus,
   threadTaskState,
+  profileLabels,
   memoryLabels,
 } from "@t3tools/client-runtime/state/agent-workspace";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
@@ -786,6 +787,16 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const activityMenuItems = [
     ...(canManageMemory && project && !project.isScratch
       ? [
+          {
+            id: "project-roles",
+            title: profileLabels(m).agents,
+            icon: "person.2",
+            onPress: () =>
+              openProjectMemory(
+                { environmentId, projectId: project.id, threadId },
+                profileLabels(m).agents + " · " + project.title,
+              ),
+          },
           {
             id: "project-memory",
             title: memoryLabels(m).project,

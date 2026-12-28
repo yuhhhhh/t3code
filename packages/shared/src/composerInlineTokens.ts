@@ -189,6 +189,13 @@ function collectMentionTokens(text: string): ComposerInlineToken[] {
       const prefix = match[1] ?? "";
       const quotedPath = match[2];
       const rawPath = match[3] ?? "";
+      // A leading @[role] addresses a project agent, even when its name contains spaces.
+      if (
+        rawPath.startsWith("[") &&
+        text.slice(0, match.index).trim() === "" &&
+        /^\s*@\[[^\]\n]+\](?=\s|$)/u.test(text)
+      )
+        continue;
       const path =
         quotedPath !== undefined
           ? quotedPath.replace(/\\(["\\])/g, "$1")

@@ -2,7 +2,7 @@ import { AgentStatus } from "./AgentStatus";
 import { MemoryButton, MemoryControls } from "./AgentMemory";
 import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
 import { useAtomValue } from "@effect/atom-react";
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   workspaceLabels,
   workspaceRunTitle,
@@ -22,7 +22,7 @@ import {
   processMessage,
   agentProjectModel,
   agentResultLabel,
-  type AgentNode,
+  type SessionNode,
   type AgentProject,
 } from "@t3tools/client-runtime/state/agent-workspace";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -30,6 +30,7 @@ import { T, useGT, useMessages } from "gt-react";
 import {
   ActivityIcon,
   ArrowUpIcon,
+  MessageSquareIcon,
   BotIcon,
   CalendarClockIcon,
   CheckCircle2Icon,
@@ -62,7 +63,7 @@ import { readIssueListPreferences } from "./issue/issueListPreferences";
 import { useEnvironmentLookups, useSortedProjectGroups } from "./CommandPaletteLookups";
 import { openCommandPalette } from "../commandPaletteBus";
 import { isElectron } from "../env";
-import { useNewThreadHandler } from "../hooks/useHandleNewThread";
+import { ProjectRoles, useNewChat } from "./ProjectAgents";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { cn } from "../lib/utils";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
@@ -80,12 +81,12 @@ import { Dialog, DialogPopup, DialogHeader, DialogPanel, DialogTitle } from "./u
 import { Input } from "./ui/input";
 import { RelativeTime } from "./RelativeTime";
 
-function AgentRow({
+function SessionRow({
   node,
   owner,
   nested = false,
 }: {
-  node: AgentNode;
+  node: SessionNode;
   owner: AgentProject;
   nested?: boolean;
 }) {
@@ -110,7 +111,11 @@ function AgentRow({
           </Button>
         ) : (
           <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
-            {nested ? <WorkflowIcon className="size-3.5" /> : <BotIcon className="size-4" />}
+            {nested ? (
+              <WorkflowIcon className="size-3.5" />
+            ) : (
+              <MessageSquareIcon className="size-4" />
+            )}
           </span>
         )}
         <button
@@ -145,7 +150,7 @@ function AgentRow({
       {expanded && children.length > 0 ? (
         <ul className="ml-4 border-l border-border pl-1">
           {children.map((child) => (
-            <AgentRow key={child.key} node={child} owner={owner} nested />
+            <SessionRow key={child.key} node={child} owner={owner} nested />
           ))}
         </ul>
       ) : null}
@@ -156,11 +161,11 @@ function AgentRow({
 function ProjectPanel({ entry }: { entry: AgentProject }) {
   const gt = useGT();
   const m = useMessages();
-  const start = useNewThreadHandler();
+  const start = useNewChat(entry);
   const [all, setAll] = useState(false);
   const { project, key, host, writable } = entry;
   const navigate = useNavigate();
-  const agents = entry.agents;
+  const sessions = entry.sessions;
   const open = () => void navigate({ to: "/", search: { section: "projects", project: key } });
   return (
     <section className="min-w-0 overflow-hidden rounded-2xl border bg-card shadow-xs/5">
@@ -189,32 +194,36 @@ function ProjectPanel({ entry }: { entry: AgentProject }) {
         <Button
           size="icon-xs"
           variant="ghost-muted"
-          aria-label={gt`New agent in ${{ project: project.title }}`}
-          onClick={() => void start(scopeProjectRef(project.environmentId, project.id))}
+          aria-label={gt`New chat in ${{ project: project.title }}`}
+          onClick={() => void start()}
           disabled={!writable}
         >
           <PlusIcon />
         </Button>
       </div>
-      {agents.length ? (
+      <p className="px-4 pt-3 text-xs font-medium text-muted-foreground">
+        {gt`Chats`} · {sessions.length}
+      </p>
+      {sessions.length ? (
         <ul className="space-y-0.5 p-2">
-          {(all ? agents : agents.slice(0, 4)).map((node) => (
-            <AgentRow key={node.key} node={node} owner={entry} />
+          {(all ? sessions : sessions.slice(0, 4)).map((node) => (
+            <SessionRow key={node.key} node={node} owner={entry} />
           ))}
         </ul>
       ) : (
         <div className="flex items-center gap-2 px-5 py-5 text-sm text-muted-foreground">
-          <BotIcon className="size-4" />
-          {gt`No agents yet`}
+          <MessageSquareIcon className="size-4" />
+          {gt`No chats yet`}
         </div>
       )}
-      {agents.length > 4 ? (
+      {sessions.length > 4 ? (
         <div className="px-3 pb-2">
           <Button variant="ghost-muted" size="xs" onClick={() => setAll(!all)}>
-            {all ? gt`Show less` : gt`Show all ${{ count: agents.length }} agents`}
+            {all ? gt`Show less` : gt`Show all ${{ count: sessions.length }} chats`}
           </Button>
         </div>
       ) : null}
+      {entry.canManageMemory && !project.isScratch ? <ProjectRoles entry={entry} /> : null}
     </section>
   );
 }
@@ -685,7 +694,7 @@ function ActivityMember({
   nested = false,
 }: {
   entry: AgentProject;
-  node: AgentNode;
+  node: SessionNode;
   monitor: boolean;
   nested?: boolean;
 }) {
@@ -1101,7 +1110,7 @@ function ProjectGrid({
       ) : (
         <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed py-12 text-sm text-muted-foreground">
           <FolderGit2Icon className="size-7" />
-          {gt`Add a project to start your first agent.`}
+          {gt`Add a project to start your first chat.`}
           {scratchId ? (
             <Button variant="outline" onClick={() => void scratch.startScratchThread(scratchId)}>
               <SquarePenIcon />

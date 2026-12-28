@@ -1,3 +1,4 @@
+import { agentName } from "@t3tools/client-runtime/state/agent-workspace";
 import { RememberMessage } from "../AgentMemory";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
@@ -1135,6 +1136,11 @@ function UserTimelineRow({
         floatActions ? "flex-wrap" : "shrink-0",
       )}
     >
+      {row.message.projectAgent ? (
+        <span className="max-w-44 truncate text-xs font-medium text-muted-foreground">
+          @{agentName(row.message.projectAgent, m)}
+        </span>
+      ) : null}
       <SharedTooltipTrigger
         render={<p className="text-muted-foreground text-xs tabular-nums" />}
         label={formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat, m)}

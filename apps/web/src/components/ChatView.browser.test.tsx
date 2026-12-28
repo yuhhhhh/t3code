@@ -881,6 +881,107 @@ it("project memories from ordinary chat messages", async () => {
   );
 });
 
+it("separates project agents, chat defaults, and a single addressed turn", async () => {
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  const { innerWidth, innerHeight } = window;
+  await using _viewport = { [Symbol.asyncDispose]: () => page.viewport(innerWidth, innerHeight) };
+  await page.viewport(1320, 860);
+  const thread = threadWithHistory("order-review", 1);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  const writes: unknown[] = [];
+  using _agents = answerRpc(WS_METHODS.projectsAgents, () =>
+    Stream.concat(
+      Stream.make({
+        available: true,
+        defaultId: "main",
+        profiles: [
+          {
+            id: "main",
+            name: "Main",
+            enabled: true,
+            instructions: "",
+            projectId: PROJECT_ID,
+            revision: 1,
+          },
+          {
+            id: "audit",
+            name: "Audit",
+            enabled: true,
+            instructions: "Check payments",
+            projectId: PROJECT_ID,
+            revision: 1,
+          },
+        ],
+      }),
+      Stream.never,
+    ),
+  );
+  using _changes = answerRpc(WS_METHODS.projectsChangeAgent, (input) => {
+    writes.push(input);
+    return Effect.succeed("saved");
+  });
+  await using app = await openApp("/" + ENVIRONMENT_ID + "/" + thread.id);
+  const sidebar = app.getByRole("navigation", { name: "Agent workspace" });
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  await userEvent.click(sidebar.getByRole("button", { name: "Create agent" }));
+  const dialog = page.getByRole("dialog");
+  await userEvent.fill(dialog.getByRole("textbox", { name: "Agent name" }), "Refunds");
+  await userEvent.fill(
+    dialog.getByRole("textbox", { name: "Responsibilities and instructions" }),
+    "Verify refunds",
+  );
+  await userEvent.click(dialog.getByRole("button", { name: "Create agent" }));
+  await vi.waitFor(() =>
+    expect(writes[0]).toMatchObject({
+      type: "save",
+      projectId: PROJECT_ID,
+      name: "Refunds",
+      instructions: "Verify refunds",
+    }),
+  );
+  await expect.element(sidebar.getByText("Audit")).toBeVisible();
+  await userEvent.click(editor);
+  await insertText("帮我创建一个专门负责支付业务的 Agent");
+  await userEvent.click(page.getByRole("button", { name: "Create agent · 支付业务" }));
+  await expect.element(dialog.getByRole("textbox", { name: "Agent name" })).toHaveValue("支付业务");
+  await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  await userEvent.click(editor);
+  await userEvent.keyboard("{Control>}a{/Control}{Backspace}");
+  await insertText("Review the retry");
+  const picker = page.getByRole("button", { name: "Default for this chat" });
+  await userEvent.click(picker);
+  await userEvent.click(dialog.getByRole("button", { name: "This turn only" }).last());
+  await expect.element(picker).toHaveTextContent("Audit");
+  await expect.element(editor).toHaveTextContent("@[Audit] Review the retry");
+  expect(writes).toHaveLength(1);
+  await userEvent.click(page.getByRole("button", { name: "Cancel · This turn only" }));
+  await expect.element(editor).toHaveTextContent("Review the retry");
+  await userEvent.click(picker);
+  await userEvent.click(dialog.getByText("Audit", { exact: true }));
+  await vi.waitFor(() =>
+    expect(writes[1]).toMatchObject({ type: "bind", threadId: thread.id, id: "audit" }),
+  );
+  await userEvent.click(picker);
+  await userEvent.click(dialog.getByRole("button", { name: "This turn only" }).last());
+  await userEvent.click(editor);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(dispatchedCommands().find((c) => c.type === "message.dispatch")).toMatchObject({
+      text: "@[Audit] Review the retry",
+    }),
+  );
+  await userEvent.click(sidebar.getByRole("button", { name: "New chat in render" }));
+  await vi.waitFor(() =>
+    expect(dispatchedCommands().some((c) => c.type === "thread.create")).toBe(true),
+  );
+  expect(dispatchedCommands().filter((c) => c.type === "message.dispatch")).toHaveLength(1);
+});
+
 it("the global agent retries only failed projects and coordinates the selection in one supervised thread", async () => {
   using stack = new DisposableStack();
   const style = document.createElement("style");
