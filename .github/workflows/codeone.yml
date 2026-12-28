@@ -2,7 +2,7 @@ name: Build CodeOne
 
 on:
   push:
-    branches: [main]
+    branches: [main, work]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
@@ -20,7 +20,56 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 jobs:
+  ssh-server:
+    if: inputs.platform != 'android'
+    name: CodeOne Server (${{ matrix.key }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { key: linux-x64, platform: linux, arch: x64, runner: ubuntu-24.04 }
+          - { key: linux-arm64, platform: linux, arch: arm64, runner: ubuntu-24.04-arm }
+          - { key: darwin-arm64, platform: mac, arch: arm64, runner: macos-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      T3CODE_TELEMETRY_CHANNEL: dev
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --frozen-lockfile --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts...
+      - name: Install Linux archive tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y patchelf libatomic1
+      - name: Build and smoke-test the server from this checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node --input-type=module -e 'import { resolveTaggedSourceVersion } from "./scripts/lib/tagged-source-version.ts"; import manifest from "./apps/server/package.json" with { type: "json" }; console.log(resolveTaggedSourceVersion(process.cwd(), manifest.version))')"
+          vp run --filter t3 build
+          node scripts/apply-web-brand-assets.ts production apps/server/dist/client
+          node apps/server/scripts/cli.ts build-exe --verbose
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml
+          mkdir -p "apps/server/dist/resource-monitor/${{ matrix.key }}"
+          cp native/resource-monitor/target/release/t3-resource-monitor "apps/server/dist/resource-monitor/${{ matrix.key }}/"
+          node scripts/build-cli-archive.ts --platform "${{ matrix.platform }}" --arch "${{ matrix.arch }}" --version "$version" --output-dir release-cli
+          node scripts/smoke-cli-archive.ts --archive "release-cli/t3-$version-${{ matrix.key }}.tar.gz" --expect-version "$version"
+          cd release-cli
+          shasum -a 256 "t3-$version-${{ matrix.key }}.tar.gz" > "SHA256SUMS-${{ matrix.key }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CodeOne-Server-${{ matrix.key }}
+          path: release-cli/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
   desktop:
+    needs: ssh-server
     if: inputs.platform != 'android'
     name: ${{ matrix.label }}
     strategy:
@@ -88,6 +137,19 @@ jobs:
       - uses: ./.github/actions/setup-ci-deps
         with:
           install-args: --frozen-lockfile --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: CodeOne-Server-*
+          path: release/codeone-ssh
+          merge-multiple: true
+      - name: Assemble the offline SSH installer
+        shell: bash
+        working-directory: release/codeone-ssh
+        run: |
+          set -euo pipefail
+          cat SHA256SUMS-{linux-x64,linux-arm64,darwin-arm64} > SHA256SUMS
+          for key in linux-x64 linux-arm64 darwin-arm64; do test -s t3-*-"$key".tar.gz; done
 
       - name: Build installer
         run: vp run ${{ matrix.script }} --verbose

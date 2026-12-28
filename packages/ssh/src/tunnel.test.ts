@@ -13,9 +13,11 @@ import { DATABASE_MIGRATION_PROGRESS_MESSAGE } from "@t3tools/shared/databaseMig
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Clock from "effect/Clock";
+import * as Digest from "effect/crypto/Digest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -106,7 +108,7 @@ function commandArgs(command: ChildProcess.Command): ReadonlyArray<string> {
   return command._tag === "StandardCommand" ? command.args.map(String) : [];
 }
 
-const ARCHIVE = { archiveVersion: "1.2.3-preview.20260911.4" } as const;
+const ARCHIVE = { archiveVersion: "1.2.3", codeOneDigest: "a".repeat(64) } as const;
 
 // The launch's POSIX bootstrap without the account login shell around it, so the
 // test machine's login profile cannot move HOME.
@@ -130,83 +132,111 @@ describe("ssh tunnel scripts", () => {
         archiveVersion,
       );
     }
-    assert.include(
-      SshTunnel.buildRemoteT3RunnerScript(ARCHIVE),
-      "T3_ARCHIVE_VERSION='1.2.3-preview.20260911.4'",
+    assert.throws(
+      () => SshTunnel.buildRemoteT3RunnerScript({ archiveVersion: "1.2.3" }),
+      SshTunnel.SshMissingRunnerError,
+    );
+    assert.throws(
+      () => SshTunnel.buildRemoteT3RunnerScript({ ...ARCHIVE, codeOneDigest: "../other" }),
+      SshTunnel.SshMissingRunnerError,
     );
   });
 
-  it("names a mirror without its credentials when its download fails", () => {
-    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ssh-runner-"));
+  it("never runs a same-version host t3 in place of a missing CodeOne archive", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "codeone-ssh-runner-"));
     try {
       const bin = NodePath.join(root, "bin");
       NodeFS.mkdirSync(bin);
-      NodeFS.mkdirSync(NodePath.join(root, "home"));
       NodeFS.writeFileSync(
-        NodePath.join(bin, "uname"),
-        `#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n`,
+        NodePath.join(bin, "t3"),
+        '#!/bin/sh\nif [ "$1" = --version ]; then echo "t3 v1.2.3"; else echo "host"; fi\n',
         { mode: 0o755 },
       );
-      NodeFS.writeFileSync(NodePath.join(bin, "curl"), "#!/bin/sh\nexit 22\n", { mode: 0o755 });
-      const runner = NodePath.join(root, "run-t3.sh");
-      NodeFS.writeFileSync(
-        runner,
-        SshTunnel.buildRemoteT3RunnerScript({
-          ...ARCHIVE,
-          releaseBaseUrl: "https://mirror-user:mirror-secret@mirror.example/t3",
-        }),
-      );
-      const result = NodeChildProcess.spawnSync("sh", [runner, "--version"], {
+      const result = NodeChildProcess.spawnSync("sh", ["-s", "--", "serve"], {
+        input: SshTunnel.buildRemoteT3RunnerScript(ARCHIVE),
         encoding: "utf8",
-        env: { HOME: NodePath.join(root, "home"), PATH: `${bin}:${process.env.PATH ?? ""}` },
+        env: { HOME: root, PATH: `${bin}:${process.env.PATH ?? ""}` },
       });
       assert.notEqual(result.status, 0);
-      assert.include(result.stderr, "mirror.example/t3");
-      assert.notInclude(result.stderr, "mirror-secret");
+      assert.equal(result.stdout, "");
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it.each([
-    { installed: ARCHIVE.archiveVersion, status: 0, reuses: true },
-    { installed: "9.9.9", status: 0, reuses: false },
-  ])(
-    "reuses a host t3 only at exactly the requested version: installed $installed, status $status",
-    ({ installed, status, reuses }) => {
-      const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ssh-runner-"));
-      try {
-        const bin = NodePath.join(root, "bin");
-        NodeFS.mkdirSync(bin);
-        NodeFS.mkdirSync(NodePath.join(root, "home"));
-        // A host the release archive cannot run on, so only reuse can succeed.
-        NodeFS.writeFileSync(
-          NodePath.join(bin, "uname"),
-          `#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; esac\n`,
-          { mode: 0o755 },
-        );
-        NodeFS.writeFileSync(
-          NodePath.join(bin, "t3"),
-          `#!/bin/sh\ncase "$1" in --version) echo "t3 v${installed}"; exit ${status} ;; *) echo "host t3 $*" ;; esac\n`,
-          { mode: 0o755 },
-        );
-        const runner = NodePath.join(root, "run-t3.sh");
-        NodeFS.writeFileSync(runner, SshTunnel.buildRemoteT3RunnerScript(ARCHIVE));
-        const result = NodeChildProcess.spawnSync("sh", [runner, "serve"], {
-          encoding: "utf8",
-          env: { HOME: NodePath.join(root, "home"), PATH: `${bin}:${process.env.PATH ?? ""}` },
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "checks the uploaded archive before publishing it and skips the upload on reconnect",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "codeone-install-" });
+        const native = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const commandPath = (yield* HostProcess.Environment).PATH ?? "/usr/bin:/bin";
+        const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
+        let uploads = 0;
+        const remote = ChildProcessSpawner.make((command) => {
+          const args = commandArgs(command);
+          if (args.includes("-G")) return Effect.succeed(makeSuccessfulProcess(""));
+          if (args.includes("-N")) return Effect.succeed(makeRunningProcess(() => undefined));
+          if (launchStateKey(command))
+            return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
+          if (command._tag !== "StandardCommand") return native.spawn(command);
+          // Execute the probe and binary install under a private HOME without login profiles.
+          const upload = args.includes("-T");
+          if (upload) uploads++;
+          const shellArgs = upload
+            ? ["-c", args.slice(args.indexOf("devbox") + 1).join(" ")]
+            : ["-s"];
+          return native.spawn(
+            ChildProcess.make("sh", shellArgs, {
+              ...command.options,
+              env: { HOME: home, PATH: commandPath },
+              extendEnv: false,
+            }),
+          );
         });
-        if (reuses) {
-          assert.equal(result.status, 0);
-          assert.equal(result.stdout, "host t3 serve\n");
-        } else {
-          assert.notEqual(result.status, 0);
-          assert.include(result.stderr, "has no t3 release archive.");
-        }
-      } finally {
-        NodeFS.rmSync(root, { recursive: true, force: true });
-      }
-    },
+        const arch = (yield* HostProcess.Architecture) === "arm64" ? "arm64" : "x64";
+        const name = `t3-1.2.3-linux-${arch}.tar.gz`;
+        yield* fs.makeDirectory(`${home}/server`);
+        yield* fs.writeFileString(`${home}/server/t3`, '#!/bin/sh\necho "t3 v1.2.3"\n');
+        yield* fs.chmod(`${home}/server/t3`, 0o755);
+        NodeChildProcess.execFileSync("tar", ["-czf", name, "server"], { cwd: home });
+        const bytes = yield* fs.readFile(`${home}/${name}`);
+        const digest = Hex.encode(yield* (yield* Digest.Digest).digest(Digest.sha256, bytes));
+        yield* fs.writeFileString(`${home}/SHA256SUMS`, `${digest}  ${name}\n`);
+        const destination = `${home}/.t3/runtime/codeone/${digest}`;
+        const connect = Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
+          manager.ensureEnvironment(target),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, remote),
+              Layer.succeed(HttpClient.HttpClient, testHttpClient),
+              Layer.succeed(NetService.NetService, testNetService),
+              SshAuth.SshPasswordPrompt.disabledLayer,
+              SshTunnel.SshEnvironmentManager.layer({
+                resolveCliRunner: Effect.succeed({
+                  archiveVersion: "1.2.3",
+                  codeOneArchiveDir: home,
+                }),
+              }),
+            ),
+          ),
+        );
+        yield* fs.remove(`${home}/${name}`);
+        assert.include((yield* Effect.flip(connect)).message, "missing the CodeOne Server");
+        assert.equal(uploads, 0);
+        yield* fs.writeFile(`${home}/${name}`, bytes.slice(0, 80));
+        const failure = yield* Effect.flip(connect);
+        assert.include(failure.message, "SHA-256");
+        assert.isFalse(yield* fs.exists(destination));
+        yield* fs.writeFile(`${home}/${name}`, bytes);
+        yield* connect;
+        assert.equal((yield* fs.readFileString(`${destination}/.install-complete`)).trim(), digest);
+        yield* fs.remove(`${home}/${name}`);
+        yield* connect;
+        assert.equal(uploads, 2);
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it("retries when a readiness reply is cut off mid-body", async () => {
@@ -963,6 +993,8 @@ describe("ssh tunnel scripts", () => {
           Effect.provide(layer),
           Effect.scoped,
         );
+        assert.equal(stops, 1, "desktop shutdown must not stop the relaunched remote server");
+        assert.isTrue(remoteRunning);
       }),
   );
 
@@ -1337,7 +1369,7 @@ const canBind = (port) =>
     server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
   });
 (async () => {
-  if (args[0] === "--version") return console.log(version);
+  if (args[0] === "--version") return console.log("t3 v" + version);
   if (args[0] === "serve") {
     const server = http.createServer((_request, response) => response.end("ok"));
     server.listen(Number(flag("--port")), "127.0.0.1", () => {
@@ -1386,12 +1418,12 @@ const canBind = (port) =>
       process.kill(runtime.pid, 0);
       return process.stdout.write(runtime.pid + " " + runtime.port);
     } catch {}
-  } else if (helper === "keep-server") {
-    try {
-      const runtime = JSON.parse(fs.readFileSync(a, "utf8"));
+  } else if (helper === "server-action") {
+    const runtime = JSON.parse(fs.readFileSync(a, "utf8"));
+    if (String(runtime.pid) === b && String(runtime.port) === c) {
       const order = runtime.serverVersion.localeCompare(version, "en", { numeric: true });
-      if (String(runtime.pid) === b && order >= 0) return;
-    } catch {}
+      return process.stdout.write(order === 0 ? "reuse" : order < 0 ? "replace" : "conflict");
+    }
   }
   process.exitCode = 1;
 })();
@@ -1400,6 +1432,10 @@ const canBind = (port) =>
   const isAlive = (pid: number) => {
     try {
       process.kill(pid, 0);
+      // Container PID 1 can leave an exited SSH server unreaped indefinitely.
+      if (HostProcess.Platform.defaultValue() === "linux") {
+        return !/^\d+ \(.*\) Z/u.test(NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8"));
+      }
       return true;
     } catch {
       return false;
@@ -1436,6 +1472,7 @@ const canBind = (port) =>
   // Installs a fake runtime per version so the runner never downloads. The
   // seeded remembered port keeps the test off the default 3773, which a live
   // T3 on this machine may own.
+  const digestOf = (version: string) => version.replaceAll(".", "").padStart(64, "0");
   const prepareLaunch = (versions: ReadonlyArray<string>) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -1447,7 +1484,7 @@ const canBind = (port) =>
       yield* fs.writeFileString(`${stateDir}/port`, `${yield* freeLoopbackPort}\n`);
       yield* fs.writeFileString(fakeT3, FAKE_T3);
       for (const version of versions) {
-        const runtimeDir = `${home}/.t3/runtime/versions/${version}`;
+        const runtimeDir = `${home}/.t3/runtime/codeone/${digestOf(version)}`;
         yield* fs.makeDirectory(runtimeDir, { recursive: true });
         // The runner gets only HOME, so `node` would resolve on sh's default PATH, which may not have it.
         yield* fs.writeFileString(
@@ -1455,7 +1492,7 @@ const canBind = (port) =>
           `#!/bin/sh\nexec '${process.execPath}' '${fakeT3}' '${version}' "$@"\n`,
         );
         yield* fs.chmod(`${runtimeDir}/t3`, 0o755);
-        yield* fs.writeFileString(`${runtimeDir}/.install-complete`, `${version}\n`);
+        yield* fs.writeFileString(`${runtimeDir}/.install-complete`, `${digestOf(version)}\n`);
       }
       const readManagedPid = fs
         .readFileString(`${stateDir}/pid`)
@@ -1482,7 +1519,13 @@ const canBind = (port) =>
       const tryConnect = (archiveVersion: string) =>
         Effect.gen(function* () {
           const launch = `${root}/launch-${archiveVersion}.sh`;
-          yield* fs.writeFileString(launch, SshTunnel.buildRemoteLaunchScript({ archiveVersion }));
+          yield* fs.writeFileString(
+            launch,
+            SshTunnel.buildRemoteLaunchScript({
+              archiveVersion,
+              codeOneDigest: digestOf(archiveVersion),
+            }),
+          );
           return yield* runScript(home, [launch, "test-state"]);
         });
       const connect = (archiveVersion: string) =>
@@ -1502,16 +1545,18 @@ const canBind = (port) =>
     "a reconnect from an older client keeps a newer managed server running",
     () =>
       Effect.gen(function* () {
-        const { connect, readServerVersion } = yield* prepareLaunch(["0.1.5", "0.1.6"]);
+        const { connect, tryConnect, readServerVersion } = yield* prepareLaunch(["0.1.5", "0.1.6"]);
         const newerPid = yield* connect("0.1.6");
         assert.equal(yield* readServerVersion, "0.1.6");
 
-        const pidAfterOlderClient = yield* connect("0.1.5");
+        const olderClient = yield* tryConnect("0.1.5");
+        assert.equal(olderClient.exitCode, 1);
+        assert.include(olderClient.stderr, "could not be verified");
         assert.isTrue(
           isAlive(newerPid),
           "the 0.1.6 managed server was killed by a 0.1.5 reconnect",
         );
-        assert.equal(pidAfterOlderClient, newerPid);
+        assert.equal(yield* connect("0.1.6"), newerPid);
         assert.equal(yield* readServerVersion, "0.1.6");
       }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -1549,7 +1594,7 @@ const canBind = (port) =>
 describe("SSH launch during desktop update", () => {
   it.effect("archive launcher reuses the replacement without host Node", () =>
     Effect.gen(function* () {
-      const script = yield* captureLauncherFor({ archiveVersion: "1.2.3" });
+      const script = yield* captureLauncherFor(ARCHIVE);
       const result = runLauncher(script, {
         archive: true,
         marker: { startedAt: 0, expiresAt: 60_000 },
@@ -1700,7 +1745,7 @@ describe("SSH launch during desktop update", () => {
   const bothLaunchers = Effect.gen(function* () {
     return [
       { archive: false, script: yield* captureLauncher },
-      { archive: true, script: yield* captureLauncherFor({ archiveVersion: "1.2.3" }) },
+      { archive: true, script: yield* captureLauncherFor(ARCHIVE) },
     ];
   });
 

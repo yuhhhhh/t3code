@@ -25,9 +25,11 @@ These builds are for testing. Windows has no publisher signature, macOS has no D
 
 ## Build from source
 
-The [workflow](./.github/workflows/codeone.yml) builds on pushes to `main` and tags beginning with `v`. Use **Run workflow** for all platforms, desktop only or Android only. A fork may need GitHub Actions enabled first. The workflow only uploads artifacts. It does not publish a release or require signing secrets.
+The [workflow](./.github/workflows/codeone.yml) builds on pushes to `work` or `main` and tags beginning with `v`. Use **Run workflow** for all platforms, desktop only or Android only. A fork may need GitHub Actions enabled first. The workflow only uploads artifacts. It does not publish a release or require signing secrets.
 
 For local builds, follow the [development setup](./docs/operations/00_development.md#first-checkout). Run `vp run dist:desktop:win:x64` on Windows or `vp run dist:desktop:dmg:arm64` or `vp run dist:desktop:dmg:x64` on a Mac with Xcode 26 or later. The Android job builds the React Native app in `apps/mobile` from source with Expo and Gradle. It disables upstream over-the-air updates.
+
+Desktop builds from the workflow include CodeOne Server for Linux x64, Linux arm64 and Apple Silicon macOS. For a local desktop build with SSH support, place the matching `CodeOne-Server-*` artifacts from the same commit in `release/codeone-ssh/` before packaging. Extract the artifact ZIPs so the `.tar.gz` files sit directly in that folder. Combine the included checksum files with `cat SHA256SUMS-* > SHA256SUMS` in that folder. You can include just the platforms you use. If the archive is missing, SSH setup reports an error.
 
 Run `vp run icons:codeone` to regenerate the release icons from [the shared mark](./packages/shared/src/appBrand.ts).
 
@@ -35,7 +37,9 @@ Run `vp run icons:codeone` to regenerate the release icons from [the shared mark
 
 Install and sign in to at least one agent on your computer. For example, run `claude auth login` with [Claude Code](https://claude.com/product/claude-code) or `codex login` with [Codex CLI](https://developers.openai.com/codex/cli). The [provider setup guide](./docs/user/install.md#providers) covers other agents.
 
-The following documentation comes from the upstream project. Its store listings and official downloads refer to T3 Code.
+For remote development, go to **Settings → Environments → Add environment → SSH**. Install and sign in to your agent on the remote machine. CodeOne uploads its own server over SSH, and you can quit the desktop app while the agent works. See [Desktop-managed SSH](./docs/user/remote-access.md#desktop-managed-ssh) for requirements and how to stop the server.
+
+Most of the following documentation comes from the upstream project. Its store listings and official downloads refer to T3 Code.
 
 ## Documentation
 

@@ -8,13 +8,12 @@ import type {
   DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts/ipc";
 import { waitForHttpReady as waitForHttpReadyShared } from "@t3tools/shared/httpReadiness";
-import { cliReleaseDownloadBaseUrl } from "@t3tools/shared/cliRelease";
+import { cliArchiveFileName, parseChecksums } from "@t3tools/shared/cliRelease";
 import {
   DATABASE_MIGRATION_PROGRESS_MESSAGE,
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
-import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NetService from "@t3tools/shared/Net";
 import { extractJsonObject, fromLenientJson } from "@t3tools/shared/schemaJson";
@@ -76,11 +75,7 @@ const REMOTE_LAUNCH_BASE_TIMEOUT_MS = 90_000;
 // Matches the node-script launch command's ssh run without the launch lock wait.
 const SSH_TUNNEL_CONNECT_TIMEOUT_MS = REMOTE_LAUNCH_BASE_TIMEOUT_MS;
 const SSH_TUNNEL_FORWARD_PROBE_INTERVAL_MS = 100;
-// Cold archive launches download and extract ~70 MB and may wait on an install lock.
-// Lock waits must outlast both downloads and extraction; SSH must outlast install or wait plus readiness.
-// Leave slack for verification and extraction, which have no timeout.
-const REMOTE_ARCHIVE_CHECKSUMS_SECONDS = 30;
-const REMOTE_ARCHIVE_DOWNLOAD_SECONDS = 240;
+// A cold SSH connection streams the desktop's archive before launching.
 const REMOTE_ARCHIVE_LOCK_WAIT_SECONDS = 360;
 const REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS = 900_000;
 const REMOTE_REUSE_READY_TIMEOUT_MS = 2_000;
@@ -123,7 +118,8 @@ export interface RemoteT3RunnerOptions {
   readonly nodeScriptPath?: string | null;
   readonly nodeEngineRange?: string | null;
   readonly archiveVersion?: string | null;
-  readonly releaseBaseUrl?: string | null;
+  readonly codeOneArchiveDir?: string;
+  readonly codeOneDigest?: string;
 }
 
 export interface SshEnvironmentManagerOptions {
@@ -133,6 +129,7 @@ export interface SshEnvironmentManagerOptions {
 }
 
 interface SshTunnelEntry {
+  readonly runner: RemoteT3RunnerOptions | undefined;
   readonly key: string;
   readonly target: DesktopSshEnvironmentTarget;
   readonly remotePort: number;
@@ -679,91 +676,6 @@ if [ -n "$T3_NODE_SCRIPT_PATH" ]; then
   fi
   exec node "$T3_NODE_SCRIPT_PATH" "$@"
 fi
-T3_ARCHIVE_VERSION=@@T3_ARCHIVE_VERSION@@
-if [ -z "$T3_ARCHIVE_VERSION" ]; then
-  printf 'No t3 release version was provided for the remote runtime.\\n' >&2
-  exit 1
-fi
-T3_SYSTEM_EXECUTABLE="$(command -v t3 2>/dev/null || true)"
-if [ -n "$T3_SYSTEM_EXECUTABLE" ] && T3_SYSTEM_VERSION="$("$T3_SYSTEM_EXECUTABLE" --version 2>/dev/null)" && [ "$T3_SYSTEM_VERSION" = "t3 v$T3_ARCHIVE_VERSION" ]; then
-  # A matching host-provided runtime supports platforms such as musl Linux,
-  # where the portable release archive cannot run.
-  exec "$T3_SYSTEM_EXECUTABLE" "$@"
-fi
-# Self-contained release archive: no Node, npm, or compiler on the remote.
-# Unpacked into the pinned-runtime layout so \`t3 service install\` reuses it.
-T3_RELEASE_BASE_URL=@@T3_RELEASE_BASE_URL@@
-T3_RELEASE_BASE_URL_SHOWN=@@T3_RELEASE_BASE_URL_SHOWN@@
-T3_RUNTIME_DIR="$HOME/.t3/runtime/versions/$T3_ARCHIVE_VERSION"
-t3_runtime_ready() {
-  [ -x "$T3_RUNTIME_DIR/t3" ] && [ "$(cat "$T3_RUNTIME_DIR/.install-complete" 2>/dev/null)" = "$T3_ARCHIVE_VERSION" ]
-}
-if t3_runtime_ready; then exec "$T3_RUNTIME_DIR/t3" "$@"; fi
-mkdir -p "$HOME/.t3/runtime/versions"
-T3_LOCK="$HOME/.t3/runtime/versions/.$T3_ARCHIVE_VERSION.install.lock"
-T3_STAGING=
-${REMOTE_LOCK_SCRIPT}
-t3_cleanup_install() {
-  if [ -n "$T3_STAGING" ]; then rm -rf "$T3_STAGING"; fi
-  t3_release_lock "$T3_LOCK"
-}
-trap t3_cleanup_install EXIT
-trap 'exit 1' HUP INT PIPE TERM
-t3_acquire_lock "$T3_LOCK" @@T3_ARCHIVE_LOCK_WAIT_SECONDS@@ "t3 $T3_ARCHIVE_VERSION" installation
-if ! t3_runtime_ready; then
-  # Keep aligned with CLI_ARCHIVE_PLATFORM_KEYS in packages/shared/src/cliRelease.ts.
-  case "$(uname -s) $(uname -m)" in
-    "Darwin arm64") T3_PLATFORM_KEY="darwin-arm64" ;;
-    "Linux arm64" | "Linux aarch64") T3_PLATFORM_KEY="linux-arm64" ;;
-    "Linux x86_64" | "Linux amd64") T3_PLATFORM_KEY="linux-x64" ;;
-    *) printf 'Remote host %s has no t3 release archive.\\n' "$(uname -s) $(uname -m)" >&2; exit 1 ;;
-  esac
-  T3_ARCHIVE="t3-$T3_ARCHIVE_VERSION-$T3_PLATFORM_KEY.tar.gz"
-  if ! command -v tar >/dev/null 2>&1; then
-    printf 'Remote host needs tar to unpack %s. Install tar on it and try again.\\n' "$T3_ARCHIVE" >&2
-    exit 1
-  fi
-  T3_STAGING="$(mktemp -d "$HOME/.t3/runtime/versions/.staging-XXXXXX")"
-  t3_fetch() {
-    if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 30 --max-time "$3" "$1" -o "$2"
-    elif command -v wget >/dev/null 2>&1; then wget -q --timeout=30 --tries=1 "$1" -O "$2"
-    else printf 'Remote host needs curl or wget to download %s.\\n' "$T3_ARCHIVE" >&2; exit 1
-    fi || {
-      printf 'Could not download t3 %s from %s. If this host cannot reach it, install t3 %s on it with https://t3.codes/install.sh (T3CODE_VERSION=%s; T3CODE_RELEASE_BASE_URL selects a mirror).\\n' "$T3_ARCHIVE_VERSION" "$T3_RELEASE_BASE_URL_SHOWN" "$T3_ARCHIVE_VERSION" "$T3_ARCHIVE_VERSION" >&2
-      exit 1
-    }
-  }
-  t3_fetch "$T3_RELEASE_BASE_URL/v$T3_ARCHIVE_VERSION/SHA256SUMS" "$T3_STAGING/SHA256SUMS" @@T3_ARCHIVE_CHECKSUMS_SECONDS@@
-  t3_fetch "$T3_RELEASE_BASE_URL/v$T3_ARCHIVE_VERSION/$T3_ARCHIVE" "$T3_STAGING/$T3_ARCHIVE" @@T3_ARCHIVE_DOWNLOAD_SECONDS@@
-  T3_EXPECTED="$(grep " \\*\\{0,1\\}$T3_ARCHIVE$" "$T3_STAGING/SHA256SUMS" | cut -d' ' -f1)"
-  if command -v sha256sum >/dev/null 2>&1; then
-    T3_ACTUAL="$(sha256sum < "$T3_STAGING/$T3_ARCHIVE" | cut -d' ' -f1)"
-  else
-    T3_ACTUAL="$(shasum -a 256 < "$T3_STAGING/$T3_ARCHIVE" | cut -d' ' -f1)"
-  fi
-  if [ -z "$T3_EXPECTED" ] || [ "$T3_ACTUAL" != "$T3_EXPECTED" ]; then
-    printf 'Checksum mismatch for %s.\\n' "$T3_ARCHIVE" >&2; exit 1
-  fi
-  if ! T3_TAR_ERROR="$(tar -xzf "$T3_STAGING/$T3_ARCHIVE" -C "$T3_STAGING" --strip-components=1 2>&1)"; then
-    # Some tars (BusyBox) gunzip internally, so gzip is only blamed once extraction fails.
-    if command -v gzip >/dev/null 2>&1; then printf '%s\\n' "$T3_TAR_ERROR" >&2
-    else printf 'Remote host needs gzip to unpack %s. Install gzip on it and try again.\\n' "$T3_ARCHIVE" >&2
-    fi
-    exit 1
-  fi
-  rm -f "$T3_STAGING/$T3_ARCHIVE" "$T3_STAGING/SHA256SUMS"
-  # Prove the binary runs here (libc, arch) before marking it ready, or every
-  # later launch would exec a broken install instead of retrying.
-  if ! "$T3_STAGING/t3" --version >/dev/null 2>&1; then
-    printf 'The t3 %s executable does not run on this host.\\n' "$T3_ARCHIVE_VERSION" >&2; exit 1
-  fi
-  printf '%s\\n' "$T3_ARCHIVE_VERSION" > "$T3_STAGING/.install-complete"
-  rm -rf "$T3_RUNTIME_DIR"
-  mv "$T3_STAGING" "$T3_RUNTIME_DIR"
-fi
-t3_release_lock "$T3_LOCK"
-trap - EXIT HUP INT PIPE TERM
-exec "$T3_RUNTIME_DIR/t3" "$@"
 `;
 
 // kill -0 also passes for a zombie, a thread ID, and for root any account's process, so a PID
@@ -844,11 +756,13 @@ cat >"$RUNNER_NEXT" <<'SH'
 SH
 chmod 700 "$RUNNER_NEXT"
 T3_ARCHIVE_MODE=@@T3_ARCHIVE_MODE@@
+CODEONE_VERSION=@@CODEONE_VERSION@@
 if [ "$T3_ARCHIVE_MODE" = "1" ]; then
-  # The archive ships the helpers below inside the executable; the remote
-  # needs no Node at all. Resolving the runner once here also downloads the
-  # archive before the port and readiness probes rely on it.
-  "$RUNNER_NEXT" --version >/dev/null
+  VERSION_OUTPUT="$(NO_COLOR=1 "$RUNNER_NEXT" --version)"
+  if [ "$VERSION_OUTPUT" != "t3 v$CODEONE_VERSION" ]; then
+    echo "The installed CodeOne Server does not match desktop version $CODEONE_VERSION." >&2
+    exit 1
+  fi
 elif ! ensure_remote_node_path; then
   if ! command -v node >/dev/null 2>&1; then
     printf 'Remote host is missing node on PATH. Install Node or configure a supported version manager for non-interactive shells.\\n' >&2
@@ -916,10 +830,17 @@ wait_for_new_server() {
   wait_ready "@@T3_READY_TIMEOUT_MS@@" && return 0
   server_migrating && wait_ready "@@T3_MIGRATION_GRACE_MS@@"
 }
-# An older client replacing a same-or-newer server would run below the database's migrations.
-keeps_running_server() {
-  [ "$T3_ARCHIVE_MODE" = "1" ] &&
-    "$RUNNER_FILE" __ssh-helper keep-server "$DEFAULT_RUNTIME_FILE" "$REMOTE_PID" >/dev/null 2>&1
+server_action() {
+  "$RUNNER_FILE" __ssh-helper server-action "$DEFAULT_RUNTIME_FILE" "$1" "$REMOTE_PORT"
+}
+should_replace_server() {
+  [ "$FOREIGN_LAUNCHER" -eq 0 ] || return 1
+  if [ "$T3_ARCHIVE_MODE" = 0 ]; then
+    [ "$RUNNER_CHANGED" -eq 1 ]
+    return
+  fi
+  # Another desktop may have rewritten the runner. Only the live server identifies its build.
+  [ "$DEFAULT_RUNTIME_PID" = "$REMOTE_PID" ] && [ "$(server_action "$REMOTE_PID")" = replace ]
 }
 @@T3_MANAGED_SERVER_RUNNING_SCRIPT@@
 # The server publishes its runtime record only after it answers, so one that
@@ -1156,9 +1077,7 @@ if [ "$REMOTE_MANAGED" = "external" ]; then
     REMOTE_MANAGED=""
   fi
 elif [ -n "$REMOTE_PORT" ] && managed_server_running "$REMOTE_PID"; then
-  # Reconnect owns the local tunnel, not the lifetime of an already running
-  # server. A changed runner is the update path and replaces an older server.
-  if [ "$RUNNER_CHANGED" -eq 1 ] && [ "$FOREIGN_LAUNCHER" -eq 0 ] && ! keeps_running_server; then
+  if should_replace_server; then
     kill "$REMOTE_PID" 2>/dev/null || true
     wait_for_pid_exit "$REMOTE_PID"
     REMOTE_PID=""
@@ -1322,6 +1241,15 @@ if [ -z "$REMOTE_PORT" ]; then
     sleep 0.1
   done
 fi
+if [ "$T3_ARCHIVE_MODE" = 1 ]; then
+  # A foreign, newer, or externally managed server must not be replaced or silently paired.
+  LIVE_INFO="$(resolve_default_runtime_port 2>/dev/null || true)"
+  LIVE_PID="\${LIVE_INFO%% *}"
+  if ! pid_ours "$LIVE_PID" || [ "$(server_action "$LIVE_PID")" != reuse ]; then
+    echo "A different server owns ~/.t3 or its build could not be verified. Wait for its tasks to finish and stop it on the host before reconnecting with CodeOne $CODEONE_VERSION." >&2
+    exit 1
+  fi
+fi
 REMOTE_HOST_FIELD=""
 if [ "$REMOTE_HOST" = "::1" ]; then
   REMOTE_HOST_FIELD='"remoteHost":"::1",'
@@ -1390,13 +1318,11 @@ export class SshInvalidArchiveVersionError extends Schema.TaggedError<SshInvalid
   { archiveVersion: Schema.String },
 ) {
   override get message(): string {
-    return `'${this.archiveVersion}' is not an exact t3 version and cannot name a runtime directory.`;
+    return `'${this.archiveVersion}' is not an exact t3 version and cannot name a server archive.`;
   }
 }
 
-// The version becomes a directory name the runner removes and recreates, so
-// it must be one exact SemVer segment: no separators, no `..`, no shell
-// metacharacters beyond what SemVer allows.
+// Used in a local archive filename and in a remote version check.
 const EXACT_ARCHIVE_VERSION =
   /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 
@@ -1405,9 +1331,128 @@ export class SshMissingRunnerError extends Schema.TaggedError<SshMissingRunnerEr
   {},
 ) {
   override get message(): string {
-    return "A remote t3 runner needs an archive version or a node script path.";
+    return "CodeOne SSH needs a verified server archive or a development server entry point.";
   }
 }
+
+// SSH never needs registry credentials or outbound network access on the host.
+// Only hashes from the local manifest can select a file or become shell text.
+const ensureCodeOneArchive = Effect.fn("ssh/tunnel.ensureCodeOneArchive")(function* (
+  target: DesktopSshEnvironmentTarget,
+  auth: SshAuth.SshAuthOptions,
+  directory: string,
+  version: string,
+) {
+  if (!EXACT_ARCHIVE_VERSION.test(version)) {
+    return yield* new SshLaunchError({ message: "Invalid CodeOne Server version.", stdout: "" });
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const manifest = yield* fs.readFileString(path.join(directory, "SHA256SUMS")).pipe(
+    Effect.mapError(
+      (cause) =>
+        new SshLaunchError({
+          message: `CodeOne Server ${version} is missing from this desktop build. Install a build with SSH server archives.`,
+          stdout: "",
+          cause,
+        }),
+    ),
+  );
+  const hashes = parseChecksums(manifest);
+  const platforms = ["linux-x64", "linux-arm64", "darwin-arm64"] as const;
+  const hash = (platform: (typeof platforms)[number]) =>
+    hashes.get(cliArchiveFileName(version, platform)) ?? "";
+  const probe = yield* runSshCommand(target, {
+    ...auth,
+    remoteCommandArgs: remoteLoginShellArgs(),
+    stdin: `set -eu
+case "$(uname -s) $(uname -m)" in
+  "Darwin arm64") key=darwin-arm64; digest=${hash("darwin-arm64")} ;;
+  "Linux arm64" | "Linux aarch64") key=linux-arm64; digest=${hash("linux-arm64")} ;;
+  "Linux x86_64" | "Linux amd64") key=linux-x64; digest=${hash("linux-x64")} ;;
+  *) echo "No CodeOne Server for $(uname -s) $(uname -m)." >&2; exit 1 ;;
+esac
+dir="$HOME/.t3/runtime/codeone/$digest"
+if [ -n "$digest" ] && [ -x "$dir/t3" ] && [ "$(cat "$dir/.install-complete" 2>/dev/null)" = "$digest" ]; then
+  echo "$key cached"
+else
+  echo "$key missing"
+fi
+`,
+  });
+  const result = getLastNonEmptyOutputLine(probe.stdout);
+  const platform = platforms.find(
+    (key) => result === `${key} cached` || result === `${key} missing`,
+  );
+  if (!platform || !hash(platform)) {
+    return yield* new SshLaunchError({
+      message: `No matching CodeOne Server ${version} archive for ${platform ?? "this SSH host"}.`,
+      stdout: probe.stdout,
+    });
+  }
+  const digest = hash(platform);
+  if (result === `${platform} missing`) {
+    const file = path.join(directory, cliArchiveFileName(version, platform));
+    if (
+      !(yield* fs.stat(file).pipe(
+        Effect.map((stat) => stat.type === "File" && stat.size > 0),
+        Effect.orElseSucceed(() => false),
+      ))
+    ) {
+      return yield* new SshLaunchError({
+        message: `The desktop is missing the CodeOne Server ${version} archive for ${platform}. Reinstall CodeOne with SSH support.`,
+        stdout: "",
+      });
+    }
+    // Receive outside the lock. Concurrent uploads only serialize publication of the verified tree.
+    const install = `set -eu
+umask 077
+${REMOTE_ENSURE_T3_HOME_SCRIPT}
+base="$HOME/.t3/runtime/codeone"
+mkdir -p "$base"
+digest=${digest}
+dir="$base/$digest"
+lock="$base/.$digest.install.lock"
+${REMOTE_LOCK_SCRIPT}
+stage="$(mktemp -d "$base/.staging-XXXXXX")"
+cleanup() {
+  rm -rf "$stage"
+  t3_release_lock "$lock"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT PIPE TERM
+cat >"$stage/archive"
+if command -v sha256sum >/dev/null 2>&1; then
+  actual="$(sha256sum <"$stage/archive")"
+else
+  actual="$(shasum -a 256 <"$stage/archive")"
+fi
+if [ "\${actual%% *}" != "$digest" ]; then
+  echo "CodeOne Server upload failed SHA-256 verification." >&2
+  exit 1
+fi
+mkdir "$stage/server"
+tar -xzf "$stage/archive" -C "$stage/server" --strip-components=1
+if [ "$(NO_COLOR=1 "$stage/server/t3" --version)" != "t3 v${version}" ]; then
+  echo "Expected CodeOne Server ${version}. Check the desktop build and remote platform." >&2
+  exit 1
+fi
+echo "$digest" >"$stage/server/.install-complete"
+t3_acquire_lock "$lock" ${REMOTE_ARCHIVE_LOCK_WAIT_SECONDS} "CodeOne Server" installation
+if [ ! -x "$dir/t3" ] || [ "$(cat "$dir/.install-complete" 2>/dev/null)" != "$digest" ]; then
+  if [ -e "$dir" ]; then mv "$dir" "$stage/incomplete"; fi
+  mv "$stage/server" "$dir"
+fi`;
+    yield* runSshCommand(target, {
+      ...auth,
+      preHostArgs: ["-T"],
+      remoteCommandArgs: ["sh", "-c", shellSingleQuote(install)],
+      stdinFile: file,
+      timeoutMs: REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS,
+    });
+  }
+  return digest;
+});
 
 export function buildRemoteT3RunnerScript(input?: RemoteT3RunnerOptions): string {
   const nodeScriptPath = input?.nodeScriptPath?.trim() || "";
@@ -1418,21 +1463,20 @@ export function buildRemoteT3RunnerScript(input?: RemoteT3RunnerOptions): string
   if (archiveVersion !== "" && !EXACT_ARCHIVE_VERSION.test(archiveVersion)) {
     throw new SshInvalidArchiveVersionError({ archiveVersion });
   }
-  const releaseBaseUrl = cliReleaseDownloadBaseUrl("", input?.releaseBaseUrl ?? undefined).replace(
-    /\/v$/u,
-    "",
-  );
+  if (nodeScriptPath === "") {
+    const digest = input?.codeOneDigest;
+    if (!digest || !/^[a-f0-9]{64}$/u.test(digest) || !archiveVersion) {
+      throw new SshMissingRunnerError();
+    }
+    return `#!/bin/sh
+set -eu
+dir="$HOME/.t3/runtime/codeone/${digest}"
+[ "$(cat "$dir/.install-complete")" = "${digest}" ] || exit 1
+exec "$dir/t3" "$@"`;
+  }
   return stripTrailingNewlines(
     applyScriptPlaceholders(REMOTE_RUNNER_SCRIPT, {
       T3_NODE_SCRIPT_PATH: shellSingleQuote(nodeScriptPath),
-      T3_ARCHIVE_VERSION: shellSingleQuote(archiveVersion),
-      T3_RELEASE_BASE_URL: shellSingleQuote(releaseBaseUrl),
-      // The download error reaches the desktop's error and trace, so it names the mirror
-      // without its credentials.
-      T3_RELEASE_BASE_URL_SHOWN: shellSingleQuote(redactConfiguredUrl(releaseBaseUrl)),
-      T3_ARCHIVE_LOCK_WAIT_SECONDS: String(REMOTE_ARCHIVE_LOCK_WAIT_SECONDS),
-      T3_ARCHIVE_DOWNLOAD_SECONDS: String(REMOTE_ARCHIVE_DOWNLOAD_SECONDS),
-      T3_ARCHIVE_CHECKSUMS_SECONDS: String(REMOTE_ARCHIVE_CHECKSUMS_SECONDS),
       T3_NODE_ENV_SCRIPT: buildRemoteNodeEnvScript(input),
     }),
   );
@@ -1453,6 +1497,7 @@ export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
     T3_UPDATE_TTL_MS: String(DESKTOP_UPDATE_IN_PROGRESS_TTL_MS),
     T3_UPDATE_TTL_SECONDS: String(DESKTOP_UPDATE_IN_PROGRESS_TTL_MS / 1000),
     T3_ARCHIVE_MODE: isNodeScriptRunner(input) ? "0" : "1",
+    CODEONE_VERSION: shellSingleQuote(input?.archiveVersion?.trim() ?? ""),
     T3_NODE_ENV_SCRIPT: buildRemoteNodeEnvScript(input),
     T3_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
     T3_PICK_PORT_SCRIPT: stripTrailingNewlines(REMOTE_PICK_PORT_SCRIPT),
@@ -1797,6 +1842,7 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
   readonly authOptions: SshAuth.SshAuthOptions;
   /** Forward through this live ControlMaster instead of signing in again. */
   readonly controlPath: string | null;
+  readonly runner: RemoteT3RunnerOptions | undefined;
   readonly remoteServerKind: "external" | "managed" | null;
   readonly scope: Scope.Closeable;
 }): Effect.fn.Return<
@@ -1944,6 +1990,7 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
     httpBaseUrl: input.httpBaseUrl,
   });
   const tunnelEntry: SshTunnelEntry = {
+    runner: input.runner,
     key: input.key,
     target: input.resolvedTarget,
     remotePort: input.remotePort,
@@ -2289,11 +2336,22 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       key: input.key,
     });
     const launcherId = yield* resolveLauncherId;
+    let runner = input.runner;
+    if (runner?.codeOneArchiveDir !== undefined) {
+      const { codeOneArchiveDir, archiveVersion } = runner;
+      const codeOneDigest = yield* runWithSshAuth({
+        key: input.key,
+        target: input.resolvedTarget,
+        operation: (auth) =>
+          ensureCodeOneArchive(input.resolvedTarget, auth, codeOneArchiveDir, archiveVersion ?? ""),
+      });
+      runner = { ...runner, codeOneDigest };
+    }
     const remoteLaunch = yield* runWithSshAuth({
       key: input.key,
       target: input.resolvedTarget,
       operation: (authOptions) =>
-        launchOrReuseRemoteServer(input.resolvedTarget, authOptions, input.runner, launcherId),
+        launchOrReuseRemoteServer(input.resolvedTarget, authOptions, runner, launcherId),
     });
     const remotePort = remoteLaunch.remotePort;
     yield* Effect.logDebug("ssh.environment.remotePort.ready", {
@@ -2318,6 +2376,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       operation: (authOptions) => {
         const start = (controlPath: string | null) =>
           startSshTunnel({
+            runner,
             key: input.key,
             resolvedTarget: input.resolvedTarget,
             remotePort,
@@ -2345,10 +2404,8 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     }).pipe(Effect.onError(() => Scope.close(entryScope, Exit.void).pipe(Effect.ignore)));
     tunnels.set(input.key, tunnelEntry);
     preferredPorts.set(input.key, localPort);
-    const spawnerService = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const digestService = yield* Digest.Digest;
-    const fileSystemService = yield* FileSystem.FileSystem;
-    const pathService = yield* Path.Path;
+    // App quit, update and tunnel replacement only release the local forward. The
+    // detached server owns in-flight turns until an explicit disconnect.
     yield* Scope.addFinalizer(
       entryScope,
       Effect.gen(function* () {
@@ -2357,53 +2414,14 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           for (const claim of pending.claims) tunnelClaims.delete(claim);
           pendingClaims.delete(tunnelEntry);
         }
-        const stopRemote = tunnels.get(tunnelEntry.key) === tunnelEntry;
-        if (stopRemote) {
-          tunnels.delete(tunnelEntry.key);
-        }
+        if (tunnels.get(tunnelEntry.key) === tunnelEntry) tunnels.delete(tunnelEntry.key);
         yield* tunnelEntry.process
           .kill({
             killSignal: "SIGTERM",
             forceKillAfter: TUNNEL_SHUTDOWN_TIMEOUT_MS,
           })
           .pipe(Effect.ignore);
-        if (!stopRemote) {
-          return;
-        }
-        yield* Effect.logDebug("ssh.environment.tunnel.finalizer.start", {
-          ...sshTargetLogFields(tunnelEntry.target),
-          key: tunnelEntry.key,
-          localPort: tunnelEntry.localPort,
-          remotePort: tunnelEntry.remotePort,
-        });
-        const authSecret = authSecrets.get(tunnelEntry.key) ?? null;
-        const launcherId = yield* resolveLauncherId;
-        yield* stopRemoteServer(
-          tunnelEntry.target,
-          authSecret === null
-            ? {
-                batchMode: "yes",
-                interactiveAuth: false,
-              }
-            : {
-                authSecret,
-                batchMode: "no",
-                interactiveAuth: true,
-              },
-          launcherId,
-        ).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawnerService),
-          Effect.provideService(Digest.Digest, digestService),
-          Effect.provideService(FileSystem.FileSystem, fileSystemService),
-          Effect.provideService(Path.Path, pathService),
-        );
-        yield* Effect.logDebug("ssh.environment.tunnel.finalizer.succeeded", {
-          ...sshTargetLogFields(tunnelEntry.target),
-          key: tunnelEntry.key,
-          localPort: tunnelEntry.localPort,
-          remotePort: tunnelEntry.remotePort,
-        });
-      }).pipe(Effect.ignore),
+      }),
     );
     yield* Effect.logDebug("ssh.environment.tunnel.create.succeeded", {
       ...sshTargetLogFields(input.resolvedTarget),
@@ -2490,7 +2508,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         remotePort: entry.remotePort,
         cause: readinessExit.cause,
       });
-      // Closing a stale forward must not run the manager-owned remote stop.
       tunnels.delete(key);
       yield* closeTunnelEntry(entry);
     }
@@ -2566,7 +2583,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
               key,
               target: entry.target,
               operation: (authOptions) =>
-                issueRemotePairingToken(entry.target, authOptions, runner),
+                issueRemotePairingToken(entry.target, authOptions, entry.runner),
             }).pipe(
               Effect.onExit((exit) =>
                 Exit.isFailure(exit) && claim !== undefined

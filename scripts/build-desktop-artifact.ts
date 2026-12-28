@@ -2999,6 +2999,11 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         }),
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES,
+      {
+        from: (yield* Path.Path).join(yield* RepoRoot, "release", "codeone-ssh"),
+        to: "codeone-ssh",
+        filter: ["SHA256SUMS", `t3-${version}-*.tar.gz`],
+      },
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),

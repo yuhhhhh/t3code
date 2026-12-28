@@ -71,8 +71,11 @@ through `/api/preview/tunnel` on the environment's own origin:
 ## Access and process ownership are separate
 
 - Tailscale supplies an endpoint for normal pairing; auth remains the environment's responsibility.
-- [SSH cleanup](../../packages/ssh/src/tunnel.ts) stops a remote server only if the launcher started
-  it; a server discovered already running must survive client disconnect.
+- [SSH tunnel cleanup](../../packages/ssh/src/tunnel.ts) on app shutdown, update or network loss
+  releases only local resources. An explicit disconnect may stop a server owned by this launcher.
+  The desktop selects the remote archive by platform from its own build. Reuse requires the live
+  runtime record to match both version and archive digest, since forks can share a version number.
+  A conflicting external server or newer database owner stays up and blocks pairing.
 - Remote servers outlive client releases. Clients negotiate features via advertised capabilities
   rather than assuming version parity. Process replacement uses the
   [update protocol](./07_server-updates.md).

@@ -72,12 +72,16 @@ T3 Code learns which machines stay online. A machine that is online less than 22
 
 ## Desktop-managed SSH
 
-In the desktop app, open **Settings → Environments → Add environment → SSH** and enter a host or SSH alias (e.g. `user@example.com`). T3 Code downloads its runtime to `~/.t3/runtime` on the Linux or Apple Silicon macOS host, starts or reuses a server, and manages port forwarding automatically.
+Open **Settings → Environments → Add environment → SSH** in CodeOne desktop. Enter a host such as `user@example.com` or an alias from your SSH config. Supported hosts are Linux x64, Linux arm64 and Apple Silicon macOS. The host needs a POSIX shell, `tar`, gzip support, and `sha256sum` or `shasum`.
 
-- Provider CLIs must be on a non-interactive login shell's `PATH` (check with `ssh user@example.com 'sh -lc "command -v claude codex"'`).
+On first connection, CodeOne copies the matching server from your desktop over SSH, verifies its checksum and version, and installs it under `~/.t3/runtime/codeone`. The host needs no access to GitHub to install the server. CodeOne reuses the same build on reconnect, stores your projects and threads in the existing `~/.t3` home, and forwards the server's loopback port automatically.
+
+- Install and authenticate the provider CLIs on the host. Check that a non-interactive shell can find them with `ssh user@example.com 'sh -lc "command -v claude codex"'`.
 - For 2FA/Duo hosts on macOS/Linux, enable SSH `ControlMaster` in `~/.ssh/config` and open a terminal SSH session first.
-- Revoke unused SSH sessions in **Settings → Sharing & access** or `t3 auth session revoke <id>`.
-- If you open the T3 Code app on the host itself while a server started over SSH uses the host's default T3 home, the app stops that server and uses the home, and the SSH environment reconnects to the app's server. This interrupts work running on that server. A server from a newer T3 Code version is left running, and the app explains how to stop it.
+- **Leave a task running** by quitting CodeOne or closing your laptop. The local tunnel closes and the remote process continues. Reopen the same environment to follow progress or answer pending approvals. The host must stay awake and allow processes to survive SSH logout. Rebooting the host stops the server.
+- **Stop the server** by switching off or removing the SSH environment on the desktop that started it. This can interrupt running tasks. Removing a route can also stop its managed server. Revoke unused SSH sessions in **Settings → Sharing & access**.
+- **Before updating**, let active tasks finish. Reconnecting with a new build can replace a server this desktop started, even if the version number is unchanged. If another app, service or desktop owns an incompatible server, CodeOne leaves it running and refuses to pair. Finish its tasks and stop it from its owner before retrying. For a newer server, update your client first.
+- Opening the desktop app on the host itself can take over the same home and interrupt the SSH server. Avoid doing this while work is running.
 
 ## Browser on a remote environment
 

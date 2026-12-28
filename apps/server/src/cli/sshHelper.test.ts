@@ -4,7 +4,7 @@ import type * as NodeNet from "node:net";
 
 import { assert, it } from "@effect/vitest";
 
-import { keepsRunningServer, probe } from "./sshHelper.ts";
+import { keepsRunningServer, probe, sshServerAction } from "./sshHelper.ts";
 
 const runtime = (fields: Record<string, unknown>) =>
   JSON.stringify({ version: 1, pid: 42, port: 3773, ...fields });
@@ -22,6 +22,27 @@ it("keeps a same-or-newer server and replaces an older or unidentified one", () 
   assert.isFalse(keepsRunningServer(runtime({}), 42, "0.1.6"));
   assert.isFalse(keepsRunningServer(runtime({ serverVersion: "latest" }), 42, "0.1.6"));
   assert.isFalse(keepsRunningServer("", 42, "0.1.6"));
+});
+
+it("only replaces a verified older or different build, and never downgrades a server", () => {
+  const archive = "a".repeat(64);
+  const action = (fields: Record<string, unknown>) =>
+    sshServerAction(
+      runtime({ serverVersion: "0.1.6", codeOneArchive: archive, ...fields }),
+      42,
+      3773,
+      "0.1.6",
+      archive,
+    );
+  assert.equal(action({}), "reuse");
+  assert.equal(action({ serverVersion: "0.1.5" }), "replace");
+  assert.equal(action({ codeOneArchive: "b".repeat(64) }), "replace");
+  assert.equal(action({ codeOneArchive: undefined }), "replace");
+  assert.equal(action({ serverVersion: "0.1.7" }), "conflict");
+  assert.equal(action({ serverVersion: "unknown" }), "conflict");
+  assert.equal(action({ pid: 7 }), "conflict");
+  assert.equal(action({ port: 3774 }), "conflict");
+  assert.equal(sshServerAction("", 42, 3773, "0.1.6", archive), "conflict");
 });
 
 it("treats a response cut off mid-body as not ready", async () => {

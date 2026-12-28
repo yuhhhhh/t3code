@@ -14,6 +14,7 @@ import * as Command from "effect/cli/Command";
 import packageJson from "../../package.json" with { type: "json" };
 import { compareExactServiceVersions, isExactServiceVersion } from "../cloud/serviceProtocol.ts";
 import * as DesktopUpdateMarker from "../desktopUpdate/DesktopUpdateMarker.ts";
+import { codeOneArchive } from "../serverRuntimeState.ts";
 import { ownerElsewhere } from "../serverOwnerMachine.ts";
 import { serviceLauncherIsServing, stateDirOwned } from "../serviceLauncher.ts";
 
@@ -148,7 +149,14 @@ const runtimePort = Command.make("runtime-port", {
 );
 
 const decodeRunningServer = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ pid: Schema.Number, serverVersion: Schema.String })),
+  Schema.fromJsonString(
+    Schema.Struct({
+      pid: Schema.Number,
+      port: Schema.optional(Schema.Number),
+      serverVersion: Schema.String,
+      codeOneArchive: Schema.optional(Schema.String),
+    }),
+  ),
 );
 
 /** True when the runtime file names `pid` and a server version at or above `ownVersion`. */
@@ -161,7 +169,43 @@ export const keepsRunningServer = (runtimeJson: string, pid: number, ownVersion:
       compareExactServiceVersions(runtime.serverVersion, ownVersion) >= 0,
   });
 
-/** Exits 0 when the managed server `pid` runs this version or a newer one, else 1. */
+// A failed helper, stale PID or incomplete runtime record is never permission to stop a server.
+export function sshServerAction(
+  runtimeJson: string,
+  pid: number,
+  port: number,
+  version: string,
+  archive: string | undefined,
+): "reuse" | "replace" | "conflict" {
+  const runtime = decodeRunningServer(runtimeJson);
+  if (
+    !archive ||
+    Option.isNone(runtime) ||
+    runtime.value.pid !== pid ||
+    runtime.value.port !== port ||
+    !isExactServiceVersion(runtime.value.serverVersion)
+  )
+    return "conflict";
+  if (runtime.value.serverVersion === version && runtime.value.codeOneArchive === archive)
+    return "reuse";
+  return compareExactServiceVersions(runtime.value.serverVersion, version) > 0
+    ? "conflict"
+    : "replace";
+}
+
+const serverAction = Command.make("server-action", {
+  runtimeFile: Argument.String("runtime-file"),
+  pid: Argument.Int("pid"),
+  port: Argument.Int("port"),
+}).pipe(
+  Command.withHandler(({ runtimeFile, pid, port }) =>
+    Effect.sync(() => {
+      const raw = NodeFS.readFileSync(runtimeFile, "utf8");
+      process.stdout.write(sshServerAction(raw, pid, port, packageJson.version, codeOneArchive));
+    }),
+  ),
+);
+
 const keepServer = Command.make("keep-server", {
   runtimeFile: Argument.String("runtime-file"),
   pid: Argument.Int("pid"),
@@ -227,5 +271,6 @@ export const sshHelperCommand = Command.make("__ssh-helper").pipe(
     homeOwned,
     ownerElsewhereCommand,
     keepServer,
+    serverAction,
   ]),
 );

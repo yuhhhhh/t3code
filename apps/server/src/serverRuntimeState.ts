@@ -29,6 +29,7 @@ export const PersistedServerRuntimeState = Schema.Struct({
   startedAt: Schema.String,
   serviceManaged: Schema.optional(Schema.Boolean),
   serverVersion: Schema.optional(Schema.String),
+  codeOneArchive: Schema.optional(Schema.String),
   // The managed policy this server loaded at startup, null for none; absent from older servers.
   managedPolicy: Schema.optional(
     Schema.NullOr(
@@ -68,6 +69,12 @@ const runtimeOriginForConfig = (
   return `http://${hostname}:${port}`;
 };
 
+// Only an executable from the content-addressed SSH install has this identity.
+// An environment variable would leak the parent's identity into child servers.
+export const codeOneArchive = /\/runtime\/codeone\/([a-f0-9]{64})\/t3$/u.exec(
+  process.execPath,
+)?.[1];
+
 export const makePersistedServerRuntimeState = (input: {
   readonly config: Pick<
     ServerConfig.ServerConfig["Service"],
@@ -88,6 +95,7 @@ export const makePersistedServerRuntimeState = (input: {
     startedAt: DateTime.formatIso(now),
     ...(input.serviceManaged ? { serviceManaged: true } : {}),
     serverVersion: packageJson.version,
+    ...(codeOneArchive === undefined ? {} : { codeOneArchive }),
     ...(input.managedPolicy === undefined ? {} : { managedPolicy: input.managedPolicy }),
   }));
 
